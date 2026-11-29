@@ -1,4 +1,4 @@
-
+﻿
 import clr
 import os
 import re
@@ -9,6 +9,10 @@ clr.AddReference("PresentationCore")
 clr.AddReference("WindowsBase")
 clr.AddReference("System.Xml")
 clr.AddReference("System.Windows.Forms")
+try:
+    clr.AddReference("System.Private.Uri")
+except Exception:
+    pass
 
 from System.IO import StringReader
 from System.Windows.Forms import FolderBrowserDialog, DialogResult
@@ -6801,7 +6805,7 @@ XAML = u"""
                     Background="#1C1C1E" BorderBrush="#26FFFFFF" BorderThickness="1" Padding="10,8" Cursor="Hand"
                     ToolTip="Datum Account: Sign in or switch workspace user">
               <DockPanel>
-                <Border DockPanel.Dock="Left" Width="32" Height="32" CornerRadius="16" Margin="0,0,10,0">
+                <Border x:Name="bdDatumAvatar" DockPanel.Dock="Left" Width="32" Height="32" CornerRadius="16" Margin="0,0,10,0">
                   <Border.Background>
                     <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
                       <GradientStop Color="#2997FF" Offset="0"/>
@@ -8197,16 +8201,104 @@ def save_settings(d):
 
 
 # ---------------- Datum Integration (Auth + Context Lookup + 3D Deep Links) ----------------
-DATUM_DEFAULT_URL = u"http://localhost:8080"
+DATUM_DEFAULT_URL = u"https://datum-flame.vercel.app"
+
+
+def datum_decode_jwt(token):
+    try:
+        parts = unicode(token or u"").split(u".")
+        if len(parts) < 2:
+            return {}
+        b64 = str(parts[1]).replace("-", "+").replace("_", "/")
+        b64 += "=" * ((4 - len(b64) % 4) % 4)
+        import base64
+        raw = base64.b64decode(b64)
+        if isinstance(raw, bytes):
+            raw = raw.decode("utf-8", "replace")
+        d = json.loads(raw)
+        return d if isinstance(d, dict) else {}
+    except Exception:
+        return {}
+
+
+def datum_profile_cache_write(cfg):
+    try:
+        base_dir = os.path.dirname(SET_PATH)
+        av_path = os.path.join(base_dir, "avatar.jpg")
+        tsv_path = os.path.join(base_dir, "profile_info.tsv")
+        av_file = av_path if os.path.exists(av_path) else u""
+        line = u"\t".join([
+            unicode(cfg.get(u"user") or u"").replace(u"\t", u" "),
+            unicode(cfg.get(u"email") or u"").replace(u"\t", u" "),
+            unicode(cfg.get(u"role") or u"").replace(u"\t", u" "),
+            av_file,
+        ])
+        with codecs.open(tsv_path, "w", "utf-8") as f:
+            f.write(line)
+    except Exception:
+        pass
+
+
+def datum_sync_avatar_async(avatar_url, on_ready=None):
+    if not avatar_url:
+        return
+    base_dir = os.path.dirname(SET_PATH)
+    av_path = os.path.join(base_dir, "avatar.jpg")
+    url_file = os.path.join(base_dir, "avatar.url")
+    try:
+        if os.path.exists(av_path) and os.path.exists(url_file):
+            with codecs.open(url_file, "r", "utf-8") as f:
+                if f.read().strip() == avatar_url:
+                    return
+    except Exception:
+        pass
+
+    def worker():
+        try:
+            try:
+                from urllib2 import urlopen as _urlopen
+            except ImportError:
+                from urllib.request import urlopen as _urlopen
+            try:
+                System.Net.ServicePointManager.SecurityProtocol = System.Net.SecurityProtocolType.Tls12
+            except Exception:
+                pass
+            resp = _urlopen(str(avatar_url), timeout=8.0)
+            data = resp.read()
+            if data and len(data) > 100:
+                with open(av_path, "wb") as f:
+                    f.write(data)
+                with codecs.open(url_file, "w", "utf-8") as f:
+                    f.write(unicode(avatar_url))
+                datum_profile_cache_write(datum_get_cfg())
+                if on_ready is not None:
+                    on_ready()
+        except Exception as ex_:
+            tk_log(u"avatar download: {}".format(ex_))
+
+    try:
+        from System.Threading import Thread, ThreadStart
+        th = Thread(ThreadStart(worker))
+        th.IsBackground = True
+        th.Start()
+    except Exception:
+        pass
 
 
 def datum_get_cfg():
     s = load_settings()
+    raw_url = unicode(s.get("datum_url") or u"").strip().rstrip(u"/")
+    if not raw_url or raw_url in (u"http://localhost:8080", u"http://127.0.0.1:8080"):
+        raw_url = DATUM_DEFAULT_URL
+    tok = unicode(s.get("datum_token") or u"")
+    claims = datum_decode_jwt(tok) if tok else {}
     return {
-        u"url": unicode(s.get("datum_url") or DATUM_DEFAULT_URL).rstrip(u"/"),
-        u"token": unicode(s.get("datum_token") or u""),
-        u"user": unicode(s.get("datum_user") or u""),
-        u"role": unicode(s.get("datum_role") or u"Guest"),
+        u"url": raw_url,
+        u"token": tok,
+        u"user": unicode(s.get("datum_user") or claims.get("name") or u""),
+        u"email": unicode(s.get("datum_email") or claims.get("email") or u""),
+        u"avatar": unicode(s.get("datum_avatar") or claims.get("avatar") or u""),
+        u"role": unicode(s.get("datum_role") or claims.get("role") or u"Guest"),
     }
 
 
@@ -8234,7 +8326,7 @@ def datum_open_url(path_or_url):
             target = cfg[u"url"] + target
         elif not target.startswith(u"http"):
             target = cfg[u"url"] + u"/" + target
-        System.Diagnostics.Process.Start(target)
+        os.startfile(target)
     except Exception as ex:
         tk_log(u"datum_open_url: {}".format(ex))
 
@@ -8413,6 +8505,44 @@ def datum_read_selection(ua):
     return ctx
 
 
+def datum_read_live_context(ua, tk_win=None):
+    """Compact live snapshot of the open Revit project, active view, selection, and Model Health for Datum AI."""
+    out = {u"doc": u"", u"view": u"", u"selCount": 0, u"selLabel": u"", u"selSummary": u"", u"layers": [], u"params": {}, u"health": {}}
+    try:
+        ad = ua.ActiveUIDocument if ua else None
+        if ad is None:
+            return out
+        d = ad.Document
+        out[u"doc"] = unicode(d.Title or u"")
+        v = d.ActiveView
+        if v is not None:
+            vt = unicode(getattr(v, "ViewType", u""))
+            sc = getattr(v, "Scale", 0)
+            out[u"view"] = u"{} ({}{})".format(unicode(v.Name), vt, u", 1:{}".format(sc) if sc else u"")
+        ids = list(ad.Selection.GetElementIds())
+        out[u"selCount"] = len(ids)
+        if ids:
+            sel = datum_read_selection(ua)
+            out[u"selLabel"] = sel.get("label") or u""
+            out[u"layers"] = sel.get("layers") or []
+            out[u"params"] = sel.get("params") or {}
+            if len(ids) > 1:
+                cats = {}
+                for eid in ids[:80]:
+                    el = d.GetElement(eid)
+                    cn = unicode(el.Category.Name) if (el is not None and el.Category is not None) else u"Element"
+                    cats[cn] = cats.get(cn, 0) + 1
+                out[u"selSummary"] = u", ".join([u"{} {}".format(cnt, nm) for nm, cnt in sorted(cats.items(), key=lambda kv: -kv[1])[:5]])
+        if tk_win is not None and getattr(tk_win, "_tkx_audit", None):
+            aud = tk_win._tkx_audit
+            for hk in (u"warnings", u"imports", u"inplace", u"offsheet", u"dups", u"unpinned", u"templates"):
+                if isinstance(aud.get(hk), dict) and u"n" in aud[hk]:
+                    out[u"health"][hk] = aud[hk][u"n"]
+    except Exception as ex:
+        tk_log(u"datum_read_live_context: {}".format(ex))
+    return out
+
+
 DATUM_LOGIN_XAML = u"""
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
@@ -8471,30 +8601,22 @@ DATUM_LOGIN_XAML = u"""
           <TextBlock Text="Continue with Google" FontSize="13" FontWeight="SemiBold" Foreground="#111111" VerticalAlignment="Center"/>
         </StackPanel>
       </Button>
-      <Grid Margin="0,0,0,8">
-        <Grid.ColumnDefinitions>
-          <ColumnDefinition Width="*"/>
-          <ColumnDefinition Width="Auto"/>
-          <ColumnDefinition Width="*"/>
-        </Grid.ColumnDefinitions>
-        <Border Grid.Column="0" Height="1" Background="#2C2C2E" VerticalAlignment="Center"/>
-        <TextBlock Grid.Column="1" Text="or email" FontSize="11" Foreground="#6E6E73" Margin="10,0,10,0"/>
-        <Border Grid.Column="2" Height="1" Background="#2C2C2E" VerticalAlignment="Center"/>
-      </Grid>
-      <TextBlock Text="Datum Server URL" FontSize="11.5" Foreground="#A1A1A6" Margin="0,2,0,4"/>
-      <TextBox x:Name="tbDatumUrl" Background="#1C1C1E" Foreground="#F5F5F7" BorderBrush="#3A3A3C" Padding="9,7"/>
-      <TextBlock Text="Work Email" FontSize="11.5" Foreground="#A1A1A6" Margin="0,9,0,4"/>
-      <TextBox x:Name="tbDatumEmail" Background="#1C1C1E" Foreground="#F5F5F7" BorderBrush="#3A3A3C" Padding="9,7"/>
-      <TextBlock Text="Password (optional in local dev)" FontSize="11.5" Foreground="#A1A1A6" Margin="0,9,0,4"/>
-      <PasswordBox x:Name="tbDatumPass" Background="#1C1C1E" Foreground="#F5F5F7" BorderBrush="#3A3A3C" Padding="9,7"/>
+      <Expander Header="Advanced / Custom Server" Foreground="#8E8E93" FontSize="11" Margin="0,2,0,0" IsExpanded="False">
+        <StackPanel Margin="0,6,0,0">
+          <TextBlock Text="Datum Server URL" FontSize="11" Foreground="#A1A1A6" Margin="0,2,0,4"/>
+          <TextBox x:Name="tbDatumUrl" Background="#1C1C1E" Foreground="#F5F5F7" BorderBrush="#3A3A3C" Padding="9,6"/>
+          <TextBlock Text="Work Email" FontSize="11" Foreground="#A1A1A6" Margin="0,8,0,4"/>
+          <TextBox x:Name="tbDatumEmail" Background="#1C1C1E" Foreground="#F5F5F7" BorderBrush="#3A3A3C" Padding="9,6"/>
+          <TextBlock Text="Password (optional in local dev)" FontSize="11" Foreground="#A1A1A6" Margin="0,8,0,4"/>
+          <PasswordBox x:Name="tbDatumPass" Background="#1C1C1E" Foreground="#F5F5F7" BorderBrush="#3A3A3C" Padding="9,6"/>
+          <Button x:Name="btnDatumOk" Content="Sign in with Email" Background="#2C2C2E" Foreground="#F5F5F7" FontWeight="SemiBold" Padding="14,6" Margin="0,10,0,0" HorizontalAlignment="Right"/>
+        </StackPanel>
+      </Expander>
       <TextBlock x:Name="tbDatumErr" Text="" FontSize="11.5" Foreground="#FF453A" Margin="0,8,0,0" TextWrapping="Wrap"/>
       <DockPanel Margin="0,12,0,0">
         <Button x:Name="btnDatumSignOut" Content="Sign out" DockPanel.Dock="Left"
                 Background="#2C2C2E" Foreground="#A1A1A6" Padding="12,7"/>
-        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-          <Button x:Name="btnDatumCancel" Content="Cancel" Background="#2C2C2E" Foreground="#F5F5F7" Padding="14,7" Margin="0,0,8,0"/>
-          <Button x:Name="btnDatumOk" Content="Sign in" IsDefault="True" Background="#0071E3" Foreground="#FFFFFF" FontWeight="SemiBold" Padding="18,7"/>
-        </StackPanel>
+        <Button x:Name="btnDatumCancel" Content="Close" HorizontalAlignment="Right" Background="#2C2C2E" Foreground="#F5F5F7" Padding="14,7"/>
       </DockPanel>
     </StackPanel>
   </Grid>
@@ -8540,6 +8662,11 @@ def datum_open_login_dialog(owner_hwnd=None, on_done=None):
         def do_google(s, e):
             stop_oauth()
             try:
+                for _ref in ("System.Net.Primitives", "System.Net.Sockets", "System.Private.Uri"):
+                    try:
+                        clr.AddReference(_ref)
+                    except Exception:
+                        pass
                 from System.Net import IPAddress
                 from System.Net.Sockets import TcpListener
                 from System.Text import Encoding
@@ -8621,7 +8748,7 @@ def datum_open_login_dialog(owner_hwnd=None, on_done=None):
 
                 tb_err.Foreground = isl_brush(u"#2997FF")
                 tb_err.Text = u"Waiting for Google sign-in in browser..."
-                System.Diagnostics.Process.Start(
+                os.startfile(
                     u"{}/?revit_auth_cb={}".format(srv_url, System.Uri.EscapeDataString(cb_url))
                 )
             except Exception as ex:
@@ -11165,6 +11292,8 @@ class PrintSetWindow(object):
             tk_log(u"mini_place: {}".format(ex))
 
     def mini_show(self):
+        if globals().get("__datum_plugin__", False):
+            return
         import ctypes
         if self._mini_win is None:
             w = XamlReader.Parse(MINI_XAML)
@@ -11664,7 +11793,7 @@ class PrintSetWindow(object):
             tk_log(u"recent_add: {}".format(ex))
 
     def home_tick(self):
-        if self.closed or self.tools_busy:
+        if self.closed or self.tools_busy or getattr(self, "_print_busy", False):
             return
         self._home_n += 1
         if self.tab != 4 and self._home_n % 3:       # outside Home only light tracking of the open sheet
@@ -11676,6 +11805,13 @@ class PrintSetWindow(object):
         if uidoc is None or self.closed:
             return
         doc = uidoc.Document
+        if self.doc_title is None or doc.Title != self.doc_title:
+            tk_log(u"home poll: project changed/opened -> reindex ({})".format(doc.Title))
+            self.do_reindex(uiapp)
+            try:
+                self.home_refresh()
+            except Exception:
+                pass
         view = doc.ActiveView
         try:
             if isinstance(view, ViewSheet):
@@ -12692,7 +12828,7 @@ TOOLKIT.set_status(u"Elements selected: {}".format(len(sel)))
         self.home_refresh()
 
     def on_activated(self, s, e):
-        if self.tools_busy:
+        if self.tools_busy or getattr(self, "_print_busy", False):
             return
         if self.tab >= 1:
             return   # tables are not rebuilt on activation, so edits are not lost
@@ -14802,13 +14938,13 @@ TOOLKIT.set_status(u"Elements selected: {}".format(len(sel)))
             self._ann_ptimer.Start()
 
     def ann_prev_tick(self):
-        if self.closed or not self.ann["pq"]:
+        if self.closed or getattr(self, "_print_busy", False) or not self.ann["pq"]:
             self._ann_ptimer.Stop()
             return
         self.run(self.do_ann_previews, "annprev")
 
     def ann_poll_tick(self):
-        if self.closed or self.tab != 5 or self.tools_busy:
+        if self.closed or self.tab != 5 or self.tools_busy or getattr(self, "_print_busy", False):
             return
         self.run(self.do_ann_poll, "annpoll")
 
@@ -18195,8 +18331,8 @@ TOOLKIT.set_status(u"Elements selected: {}".format(len(sel)))
         if uidoc is None or self.closed:
             return
         doc = uidoc.Document
-        if self.doc_title is not None and doc.Title != self.doc_title and not force:
-            return self.do_reindex(uiapp)     # switched the project
+        if (self.doc_title is None or doc.Title != self.doc_title) and not force:
+            return self.do_reindex(uiapp)     # opened / switched the project
         sel = self.get_selected_views(uidoc)
         ids = [id_value(v.Id) for v in sel]
         changed = (ids != self.sel_ids)
@@ -18602,14 +18738,15 @@ TOOLKIT.set_status(u"Elements selected: {}".format(len(sel)))
                     done = self.print_one(doc, st, nm, views)
                     st["ok"] += 1
                     st["sheets"] += done
-                    self.prog_update(st["sheets"], nm)
                 except Exception as ex:
                     tk_log(u"print FAIL '{}': {}\n{}".format(nm, ex, traceback.format_exc()))
                     st["failed"].append(u"{}: {}".format(nm, err_text(ex)))
                 st["i"] += 1
-                if st["i"] < n:
-                    self.print_schedule(st)
-                    return
+                # Always return from ExternalEvent.Execute via timer (even after the last group!)
+                # so Revit's C++ print pipeline & PDF24 driver finish tearing down the temporary print view
+                # before print_finish or any UI pump runs (prevents Revit 2020 Pure Virtual Function Call).
+                self.print_schedule(st, 1500 if st["i"] < n else 900)
+                return
             self.print_finish(doc, st)
         except Exception as ex:
             tk_log(u"print: interrupted: {}\n{}".format(ex, traceback.format_exc()))
@@ -18686,18 +18823,11 @@ TOOLKIT.set_status(u"Elements selected: {}".format(len(sel)))
         self._stop_print_timer()  # stop the timer between steps if it is still ticking
         try:
             pm = doc.PrintManager
-            if st["mode"] in (u"printer", u"separate"):
+            if st["mode"] == u"separate":
                 t = Transaction(doc, "Print settings restore")
                 t.Start()
                 try:
-                    if st["mode"] == u"printer":
-                        for key, val in st["prev"].items():
-                            try:
-                                setattr(pm, key, val)
-                            except Exception:
-                                pass
-                    else:
-                        pm.PrintRange = PrintRange.Select
+                    pm.PrintRange = PrintRange.Select
                     t.Commit()
                 except:
                     t.RollBack()
@@ -19907,12 +20037,34 @@ def tkx_audit_collect(d, step=None, deep=False, budget=None, confirm=None, only=
     return res
 
 
+def tkx_health_export(res, when=None):
+    """Writes a plain TSV snapshot of the audit tiles for the Revit dockable Model Health pane (DatumToolkit.dll)."""
+    try:
+        def clean(x):
+            return unicode(x if x is not None else u"").replace(u"\t", u" ").replace(u"\r", u" ").replace(u"\n", u" ")
+        tiles = tkx_audit_tiles(res, res.get(u"prev"))
+        ts = tkx_when(when if when else time.time())
+        dur = res.get(u"dur")
+        head = [clean(res.get(u"doc")), clean(ts), clean(u"{:.1f} s".format(dur) if dur else u""),
+                clean(u"; ".join(res.get(u"notes") or [])[:160])]
+        lines = [u"\t".join(head)]
+        for tl in tiles:
+            lines.append(u"\t".join([clean(tl[0]), clean(tl[1]), clean(tl[2]), clean(tl[3]), clean(tl[4]),
+                                      u"{:.3f}".format(float(tl[5] or 0.0))]))
+        path = os.path.join(TKX_DIR, "health_pane.tsv")
+        with codecs.open(path, "w", "utf-8") as f:
+            f.write(u"\n".join(lines))
+    except Exception as ex:
+        tk_log(u"health export: {}".format(ex))
+
+
 def tkx_audit_save(res):
     """The audit result goes to disk, so Home still shows it after Revit / the model is reopened."""
     try:
         _write_json(TKX_AUDIT_PATH, {u"format": 1, u"res": res})
     except Exception as ex:
         tk_log(u"audit save: {}".format(ex))
+    tkx_health_export(res)
 
 
 def tkx_audit_load():
@@ -22195,22 +22347,53 @@ class TkxMixin(object):
         try:
             cfg = datum_get_cfg()
             usr = (cfg.get(u"user") or u"").strip()
+            eml = (cfg.get(u"email") or u"").strip()
             role = (cfg.get(u"role") or u"Member").strip()
+            av_url = (cfg.get(u"avatar") or u"").strip()
+            datum_profile_cache_write(cfg)
             tb = self.win.FindName(u"tbDatumAuth")
             tb_title = self.win.FindName(u"tbDatumUserTitle")
             tb_sub = self.win.FindName(u"tbDatumUserSub")
             tb_av = self.win.FindName(u"tbDatumAvatar")
-            if usr:
-                short = usr.split(u"@")[0]
+            bd_av = self.win.FindName(u"bdDatumAvatar")
+            if usr or eml:
+                disp = usr or eml.split(u"@")[0]
+                short = disp.split(u"@")[0]
                 initials = u"".join([p[0].upper() for p in short.replace(u".", u" ").replace(u"_", u" ").split()[:2]]) or short[:2].upper()
                 if tb is not None:
                     tb.Text = short
                 if tb_title is not None:
-                    tb_title.Text = short
+                    tb_title.Text = disp
                 if tb_sub is not None:
-                    tb_sub.Text = u"{} · Connected".format(role)
+                    tb_sub.Text = u"{} · {}".format(eml, role) if eml else u"{} · Connected".format(role)
                 if tb_av is not None:
                     tb_av.Text = initials
+                av_path = os.path.join(os.path.dirname(SET_PATH), "avatar.jpg")
+                if bd_av is not None and os.path.exists(av_path):
+                    try:
+                        bi = BitmapImage()
+                        bi.BeginInit()
+                        bi.CacheOption = System.Windows.Media.Imaging.BitmapCacheOption.OnLoad
+                        bi.UriSource = System.Uri(av_path)
+                        bi.EndInit()
+                        ib = System.Windows.Media.ImageBrush(bi)
+                        ib.Stretch = System.Windows.Media.Stretch.UniformToFill
+                        bd_av.Background = ib
+                        if tb_av is not None:
+                            tb_av.Visibility = Visibility.Collapsed
+                    except Exception:
+                        pass
+                elif av_url:
+                    if tb_av is not None:
+                        tb_av.Visibility = Visibility.Visible
+                    def _on_av():
+                        try:
+                            from System import Action
+                            if self.win is not None:
+                                self.win.Dispatcher.Invoke(Action(self.tkx_datum_refresh_badge))
+                        except Exception:
+                            pass
+                    datum_sync_avatar_async(av_url, _on_av)
             else:
                 if tb is not None:
                     tb.Text = u"Sign in"
@@ -22220,6 +22403,7 @@ class TkxMixin(object):
                     tb_sub.Text = u"Sync standards & 3D nodes"
                 if tb_av is not None:
                     tb_av.Text = u"DT"
+                    tb_av.Visibility = Visibility.Visible
         except Exception as ex:
             tk_log(u"tkx_datum_refresh_badge: {}".format(ex))
 
@@ -23911,13 +24095,558 @@ class TkxMixin(object):
                 return
         self.hdr_toast(u"Nothing to undo: the last model change was not made through Toolkit")
 
-    def tkx_palette_open(self):
+    def tkx_ai_chat_open(self, initial_prompt=None):
+        tk_log(u"tkx_ai_chat_open: start")
+        if self.closed:
+            return
+        if not hasattr(self, u"_ai_chat_history"):
+            self._ai_chat_history = []
+        existing = getattr(self, u"_ai_chat_win", None)
+        if existing is not None:
+            try:
+                existing.Show()
+                existing.Activate()
+                if initial_prompt:
+                    self._ai_chat_send(initial_prompt)
+                return
+            except Exception:
+                self._ai_chat_win = None
+
+        xaml = u'''<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+            xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+            Title="Datum AI" Width="540" Height="620" MinWidth="420" MinHeight="460"
+            WindowStyle="None" AllowsTransparency="True" Background="Transparent"
+            ResizeMode="CanResizeWithGrip" Topmost="True" ShowInTaskbar="False"
+            WindowStartupLocation="CenterScreen">
+          <Border Background="#141416" BorderBrush="#2C2C2E" BorderThickness="1.2" CornerRadius="18">
+            <Grid>
+              <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="*"/>
+                <RowDefinition Height="Auto"/>
+              </Grid.RowDefinitions>
+              <Border x:Name="hdr" Grid.Row="0" Background="#1C1C1E" CornerRadius="18,18,0,0" Padding="14,10" BorderBrush="#2C2C2E" BorderThickness="0,0,0,1">
+                <StackPanel>
+                  <DockPanel>
+                    <StackPanel Orientation="Horizontal" DockPanel.Dock="Right" VerticalAlignment="Center">
+                      <Border x:Name="btnMode" Background="#2C2C2E" CornerRadius="8" Padding="8,4" Margin="0,0,6,0" Cursor="Hand" ToolTip="Active AI Mode">
+                        <TextBlock x:Name="tbMode" Text="Standard" FontFamily="Segoe UI" FontSize="11" FontWeight="SemiBold" Foreground="#AEAEB2"/>
+                      </Border>
+                      <Border x:Name="btnNewChat" Background="#2C2C2E" CornerRadius="8" Padding="8,4" Margin="0,0,6,0" Cursor="Hand" ToolTip="New chat">
+                        <TextBlock Text="+ New" FontFamily="Segoe UI" FontSize="11" FontWeight="SemiBold" Foreground="#F5F5F7"/>
+                      </Border>
+                      <Border x:Name="btnClose" Background="#2C2C2E" CornerRadius="8" Width="26" Height="26" Cursor="Hand">
+                        <TextBlock Text="&#x2715;" FontFamily="Segoe UI" FontSize="11" Foreground="#AEAEB2" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                      </Border>
+                    </StackPanel>
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                      <Border Background="#0071E3" CornerRadius="7" Width="24" Height="24" Margin="0,0,10,0">
+                        <TextBlock Text="D" FontFamily="Segoe UI" FontSize="13" FontWeight="Bold" Foreground="#FFFFFF" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                      </Border>
+                      <StackPanel>
+                        <TextBlock Text="Datum AI" FontFamily="Segoe UI" FontSize="14" FontWeight="SemiBold" Foreground="#F5F5F7"/>
+                        <TextBlock x:Name="tbSub" Text="BIM &amp; VDC Assistant" FontFamily="Segoe UI" FontSize="10.5" Foreground="#8E8E93"/>
+                      </StackPanel>
+                    </StackPanel>
+                  </DockPanel>
+                  <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled" Margin="0,8,0,0">
+                    <StackPanel x:Name="pnlChats" Orientation="Horizontal"/>
+                  </ScrollViewer>
+                </StackPanel>
+              </Border>
+              <ScrollViewer x:Name="svChat" Grid.Row="1" VerticalScrollBarVisibility="Auto" Padding="14,12">
+                <StackPanel x:Name="pnlMsgs"/>
+              </ScrollViewer>
+              <Border Grid.Row="2" Background="#1C1C1E" CornerRadius="0,0,18,18" Padding="12,10" BorderBrush="#2C2C2E" BorderThickness="0,1,0,0">
+                <Grid>
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                  </Grid.ColumnDefinitions>
+                  <Border Grid.Column="0" Background="#262629" BorderBrush="#3A3A3C" BorderThickness="1" CornerRadius="12" Padding="10,7" Margin="0,0,8,0">
+                    <Grid>
+                      <TextBlock x:Name="tbPh" Text="Ask Datum AI about Revit, standards, walls..." FontFamily="Segoe UI" FontSize="12.5" Foreground="#8E8E93" IsHitTestVisible="False" VerticalAlignment="Center"/>
+                      <TextBox x:Name="tbIn" Background="Transparent" BorderThickness="0" Foreground="#F5F5F7" CaretBrush="#F5F5F7" FontFamily="Segoe UI" FontSize="12.5" AcceptsReturn="True" TextWrapping="Wrap" MaxHeight="90" VerticalScrollBarVisibility="Auto"/>
+                    </Grid>
+                  </Border>
+                  <Border x:Name="btnSend" Grid.Column="1" Background="#0071E3" CornerRadius="12" Padding="14,8" VerticalAlignment="Bottom" Cursor="Hand">
+                    <TextBlock Text="Send" FontFamily="Segoe UI" FontSize="12.5" FontWeight="SemiBold" Foreground="#FFFFFF"/>
+                  </Border>
+                </Grid>
+              </Border>
+            </Grid>
+          </Border>
+        </Window>'''
+
+        chat_win = XamlReader.Parse(xaml)
+        try:
+            WindowInteropHelper(chat_win).Owner = uiapp.MainWindowHandle
+        except Exception:
+            pass
+        self._ai_chat_win = chat_win
+
+        hdr = chat_win.FindName(u"hdr")
+        btn_close = chat_win.FindName(u"btnClose")
+        btn_new = chat_win.FindName(u"btnNewChat")
+        btn_mode = chat_win.FindName(u"btnMode")
+        tb_mode = chat_win.FindName(u"tbMode")
+        pnl_chats = chat_win.FindName(u"pnlChats")
+        btn_send = chat_win.FindName(u"btnSend")
+        sv = chat_win.FindName(u"svChat")
+        pnl = chat_win.FindName(u"pnlMsgs")
+        tb_in = chat_win.FindName(u"tbIn")
+        tb_ph = chat_win.FindName(u"tbPh")
+        tb_sub = chat_win.FindName(u"tbSub")
+
+        if not hasattr(self, u"_ai_chats"):
+            self._ai_chats = []
+        if not hasattr(self, u"_ai_active_id"):
+            self._ai_active_id = None
+        if not hasattr(self, u"_ai_mode"):
+            self._ai_mode = u""
+
+        AI_MODE_LABELS = {
+            u"standard": (u"Standard", u"#AEAEB2", u"#2C2C2E"),
+            u"rude": (u"Rude", u"#FF6B6B", u"#3D1518"),
+            u"rude_fandom": (u"Rude + Fandom", u"#FF6B6B", u"#3D1518"),
+            u"fun": (u"Fun", u"#C084FC", u"#2E1A47"),
+        }
+
+        def apply_mode_badge(mode_str):
+            m = unicode(mode_str or u"standard")
+            lbl, fg, bg = AI_MODE_LABELS.get(m, (m, u"#AEAEB2", u"#2C2C2E"))
+            tb_mode.Text = lbl
+            tb_mode.Foreground = isl_brush(fg)
+            btn_mode.Background = isl_brush(bg)
+
+        cfg = datum_get_cfg()
+        if cfg.get(u"user"):
+            tb_sub.Text = u"{} \u00B7 {}".format(cfg[u"user"], cfg.get(u"email") or cfg.get(u"url") or u"Datum")
+
+        def ensure_active_chat():
+            for c in self._ai_chats:
+                if c.get("id") == self._ai_active_id:
+                    return c
+            if self._ai_chats:
+                self._ai_active_id = self._ai_chats[0].get("id")
+                return self._ai_chats[0]
+            new_c = {
+                "id": u"chat-" + unicode(int(time.time() * 1000)),
+                "title": u"New Chat",
+                "updatedAt": int(time.time() * 1000),
+                "messages": [],
+            }
+            self._ai_chats.insert(0, new_c)
+            self._ai_active_id = new_c["id"]
+            return new_c
+
+        def render_chat_tabs():
+            pnl_chats.Children.Clear()
+            for c in self._ai_chats[:12]:
+                cid = c.get("id")
+                is_cur = (cid == self._ai_active_id)
+                chip = Border()
+                chip.CornerRadius = CornerRadius(8)
+                chip.Padding = Thickness(9, 4, 9, 4)
+                chip.Margin = Thickness(0, 0, 5, 0)
+                chip.Cursor = AnnCursors.Hand
+                chip.Background = isl_brush(u"#0071E3" if is_cur else u"#262629")
+                t = TextBlock()
+                t.Text = tkx_short(unicode(c.get("title") or u"Chat"), 22)
+                t.FontFamily = FontFamily(u"Segoe UI")
+                t.FontSize = 11
+                t.FontWeight = FontWeights.SemiBold if is_cur else FontWeights.Normal
+                t.Foreground = isl_brush(u"#FFFFFF" if is_cur else u"#C7C7CC")
+                chip.Child = t
+                def pick_chat(s_, e_, target_id=cid):
+                    self._ai_active_id = target_id
+                    render_chat_tabs()
+                    render_history()
+                chip.MouseLeftButtonUp += pick_chat
+                pnl_chats.Children.Add(chip)
+
+        def sync_chats_to_site():
+            def bg():
+                try:
+                    c_ = datum_get_cfg()
+                    if not c_.get(u"token"):
+                        return
+                    datum_http_json("/api/brain", payload={
+                        u"action": u"chats_sync",
+                        u"chats": self._ai_chats[:15],
+                        u"activeChatId": self._ai_active_id,
+                    }, timeout=10.0)
+                except Exception as ex_:
+                    tk_log(u"chats_sync: {}".format(ex_))
+            try:
+                from System.Threading import Thread, ThreadStart
+                th = Thread(ThreadStart(bg))
+                th.IsBackground = True
+                th.Start()
+            except Exception:
+                pass
+
+        def pull_chats_from_site():
+            def bg():
+                try:
+                    c_ = datum_get_cfg()
+                    if not c_.get(u"token"):
+                        return
+                    res = datum_http_json("/api/brain", payload=None, timeout=10.0)
+                    st_ = res.get("state") if isinstance(res, dict) else None
+                    chats_ = st_.get("chats") if isinstance(st_, dict) else None
+                    if isinstance(chats_, list) and chats_:
+                        def on_ui():
+                            self._ai_chats = chats_
+                            if not self._ai_active_id or not any(x.get("id") == self._ai_active_id for x in chats_):
+                                self._ai_active_id = st_.get("activeChatId") or chats_[0].get("id")
+                            render_chat_tabs()
+                            render_history()
+                        from System import Action
+                        chat_win.Dispatcher.Invoke(Action(on_ui))
+                except Exception as ex_:
+                    tk_log(u"pull_chats: {}".format(ex_))
+            try:
+                from System.Threading import Thread, ThreadStart
+                th = Thread(ThreadStart(bg))
+                th.IsBackground = True
+                th.Start()
+            except Exception:
+                pass
+
+        def drag_hdr(s, e):
+            if e.LeftButton == System.Windows.Input.MouseButtonState.Pressed:
+                try:
+                    chat_win.DragMove()
+                except Exception:
+                    pass
+        hdr.MouseLeftButtonDown += drag_hdr
+        btn_close.MouseLeftButtonUp += lambda s, e: chat_win.Hide()
+        tb_in.TextChanged += lambda s, e: setattr(tb_ph, "Visibility", Visibility.Collapsed if tb_in.Text else Visibility.Visible)
+
+        def add_bubble(role, text, sources=None):
+            is_user = (role == u"user")
+            raw_txt = unicode(text or u"")
+            actions = []
+            if not is_user:
+                for m_ in re.finditer(u"\\[\\[REVIT_ACTION:([^|\\]]+)\\|([^\\]]+)\\]\\]", raw_txt):
+                    actions.append((m_.group(1).strip(), m_.group(2).strip()))
+                raw_txt = re.sub(u"\\s*\\[\\[REVIT_ACTION:[^\\]]+\\]\\]", u"", raw_txt).strip()
+
+            wrap = Border()
+            wrap.CornerRadius = CornerRadius(14)
+            wrap.Padding = Thickness(12, 9, 12, 9)
+            wrap.Margin = Thickness(48 if is_user else 0, 0, 0 if is_user else 48, 8)
+            wrap.HorizontalAlignment = System.Windows.HorizontalAlignment.Right if is_user else System.Windows.HorizontalAlignment.Left
+            wrap.Background = isl_brush(u"#0071E3" if is_user else u"#1E1E22")
+            if not is_user:
+                wrap.BorderBrush = isl_brush(u"#2C2C2E")
+                wrap.BorderThickness = Thickness(1)
+
+            sp = StackPanel()
+            tb = System.Windows.Controls.TextBox()
+            tb.Text = raw_txt
+            tb.IsReadOnly = True
+            tb.BorderThickness = Thickness(0)
+            tb.Background = Brushes.Transparent
+            tb.Foreground = isl_brush(u"#FFFFFF" if is_user else u"#F5F5F7")
+            tb.FontFamily = FontFamily(u"Segoe UI")
+            tb.FontSize = 12.5
+            tb.TextWrapping = TextWrapping.Wrap
+            sp.Children.Add(tb)
+
+            if actions:
+                act_wp = System.Windows.Controls.WrapPanel()
+                act_wp.Margin = Thickness(0, 8, 0, 0)
+                for act_id, act_lbl in actions:
+                    ab = Border()
+                    ab.Background = isl_brush(u"#0071E3")
+                    ab.CornerRadius = CornerRadius(9)
+                    ab.Padding = Thickness(10, 5, 10, 5)
+                    ab.Margin = Thickness(0, 2, 6, 0)
+                    ab.Cursor = AnnCursors.Hand
+                    at = TextBlock()
+                    at.Text = u"\u26A1 " + act_lbl
+                    at.FontSize = 11.5
+                    at.FontWeight = FontWeights.SemiBold
+                    at.Foreground = Brushes.White
+                    ab.Child = at
+                    ab.MouseLeftButtonUp += lambda s_, e_, aid=act_id: self.run(lambda ua, a=aid: self.tkx_ai_execute_action(ua, a), "ai_action")
+                    act_wp.Children.Add(ab)
+                sp.Children.Add(act_wp)
+
+            if sources:
+                src_wp = System.Windows.Controls.WrapPanel()
+                src_wp.Margin = Thickness(0, 6, 0, 0)
+                for src in sources[:6]:
+                    title = unicode(src.get("title") or src.get("section") or u"Source")
+                    url = unicode(src.get("url") or u"")
+                    chip = Border()
+                    chip.Background = isl_brush(u"#2C2C2E")
+                    chip.CornerRadius = CornerRadius(6)
+                    chip.Padding = Thickness(6, 2, 6, 2)
+                    chip.Margin = Thickness(0, 2, 5, 0)
+                    chip.Cursor = AnnCursors.Hand
+                    ct = TextBlock()
+                    ct.Text = tkx_short(title, 28)
+                    ct.FontSize = 10.5
+                    ct.Foreground = isl_brush(u"#60A5FA")
+                    chip.Child = ct
+                    if url:
+                        chip.MouseLeftButtonUp += lambda s_, e_, u_=url: datum_open_url(u_)
+                    src_wp.Children.Add(chip)
+                sp.Children.Add(src_wp)
+
+            wrap.Child = sp
+            pnl.Children.Add(wrap)
+            sv.ScrollToEnd()
+            return wrap
+
+        def render_history():
+            pnl.Children.Clear()
+            cur = ensure_active_chat()
+            msgs = cur.get("messages") or []
+            if not msgs:
+                add_bubble(u"assistant", u"Привіт! Я бачу твій відкритий проєкт, активний вид і виділені елементи. Усі чати синхронізуються з сайтом Datum!")
+                return
+            for m in msgs:
+                add_bubble(m.get("role"), m.get("text") or m.get("content") or u"", m.get("src") or m.get("sources"))
+
+        def format_ctx_summary(ctx):
+            parts = []
+            if ctx.get(u"doc"):
+                parts.append(u"Model: " + ctx[u"doc"])
+            if ctx.get(u"view"):
+                parts.append(u"Active View: " + ctx[u"view"])
+            if ctx.get(u"selCount"):
+                sel_str = u"{} selected ({})".format(ctx[u"selCount"], ctx.get(u"selLabel") or ctx.get(u"selSummary") or u"elements")
+                if ctx.get(u"selSummary"):
+                    sel_str += u" [" + ctx[u"selSummary"] + u"]"
+                if ctx.get(u"params"):
+                    sel_str += u" Params: " + u", ".join([u"{}={}".format(k, v) for k, v in ctx[u"params"].items()])
+                if ctx.get(u"layers"):
+                    sel_str += u" Layers: " + u" | ".join([u"{} ({}mm)".format(l.get("n"), l.get("mm")) for l in ctx[u"layers"][:8]])
+                parts.append(sel_str)
+            if ctx.get(u"health"):
+                parts.append(u"Model Health: " + u", ".join([u"{}={}".format(k, v) for k, v in ctx[u"health"].items()]))
+            return u" | ".join(parts)
+
+        def send_msg(prompt_text=None):
+            q_txt = (prompt_text if prompt_text is not None else tb_in.Text or u"").strip()
+            if not q_txt:
+                return
+            if prompt_text is None:
+                tb_in.Text = u""
+            cur = ensure_active_chat()
+            msgs = cur.setdefault("messages", [])
+            if not msgs or cur.get("title") in (u"New Chat", u"Chat", u""):
+                cur["title"] = tkx_short(q_txt, 32)
+            cur["updatedAt"] = int(time.time() * 1000)
+            msgs.append({"id": u"u-" + unicode(int(time.time() * 1000)), "role": u"user", "text": q_txt, "createdAt": int(time.time() * 1000)})
+            render_chat_tabs()
+
+            live_ctx = datum_read_live_context(uiapp, self)
+            ctx_line = format_ctx_summary(live_ctx)
+            if live_ctx.get(u"doc"):
+                sel_badge = u" · {} sel".format(live_ctx[u"selCount"]) if live_ctx.get(u"selCount") else u""
+                tb_sub.Text = u"{}{}".format(tkx_short(live_ctx[u"doc"], 32), sel_badge)
+
+            add_bubble(u"user", q_txt)
+            thinking_bd = add_bubble(u"assistant", u"Thinking\u2026")
+
+            hist_copy = [{u"role": m.get("role"), u"text": m.get("text") or m.get("content") or u""} for m in msgs[-10:]]
+            if ctx_line:
+                hist_copy.insert(0, {u"role": u"user", u"text": u"[LIVE REVIT CONTEXT] " + ctx_line})
+
+            def worker():
+                ans = None
+                srcs = []
+                err_msg = None
+                resp_mode = None
+                try:
+                    c_ = datum_get_cfg()
+                    payload = {
+                        u"query": q_txt,
+                        u"history": hist_copy,
+                        u"revitContext": live_ctx,
+                        u"userEmail": c_.get(u"email") or c_.get(u"user") or u"",
+                    }
+                    if self._ai_mode:
+                        payload[u"aiMode"] = self._ai_mode
+                    res = datum_http_json("/api/edge/ai", payload=payload, timeout=25.0)
+                    if isinstance(res, dict):
+                        if res.get("error"):
+                            err_msg = unicode(res.get("error"))
+                        else:
+                            ans = unicode(res.get("answer") or u"No response.")
+                            srcs = res.get("sources") or []
+                            resp_mode = res.get("aiMode")
+                    else:
+                        err_msg = u"Could not reach Datum AI ({})".format(c_.get(u"url"))
+                except Exception as ex_:
+                    err_msg = err_text(ex_)
+
+                def on_ui():
+                    try:
+                        pnl.Children.Remove(thinking_bd)
+                    except Exception:
+                        pass
+                    if resp_mode:
+                        self._ai_mode = unicode(resp_mode)
+                        apply_mode_badge(resp_mode)
+                    final_txt = ans if ans is not None else (u"Error: " + (err_msg or u"Request failed"))
+                    msgs.append({"id": u"a-" + unicode(int(time.time() * 1000)), "role": u"assistant", "text": final_txt, "src": srcs, "createdAt": int(time.time() * 1000)})
+                    cur["updatedAt"] = int(time.time() * 1000)
+                    add_bubble(u"assistant", final_txt, srcs)
+                    sync_chats_to_site()
+
+                try:
+                    from System import Action
+                    chat_win.Dispatcher.Invoke(Action(on_ui))
+                except Exception:
+                    pass
+
+            try:
+                from System.Threading import Thread, ThreadStart
+                th = Thread(ThreadStart(worker))
+                th.IsBackground = True
+                th.Start()
+            except Exception as ex_:
+                tk_log(u"ai chat thread: {}".format(ex_))
+
+        def create_new_chat(s=None, e=None):
+            nc = {
+                "id": u"chat-" + unicode(int(time.time() * 1000)),
+                "title": u"New Chat",
+                "updatedAt": int(time.time() * 1000),
+                "messages": [],
+            }
+            self._ai_chats.insert(0, nc)
+            self._ai_active_id = nc["id"]
+            render_chat_tabs()
+            render_history()
+
+        def cycle_mode(s=None, e=None):
+            c_ = datum_get_cfg()
+            if (c_.get(u"role") or u"").lower() not in (u"admin", u"superadmin"):
+                return
+            order = [u"standard", u"rude", u"rude_fandom", u"fun"]
+            cur_m = self._ai_mode or u"standard"
+            nxt = order[(order.index(cur_m) + 1) % len(order)] if cur_m in order else u"rude_fandom"
+            self._ai_mode = nxt
+            apply_mode_badge(nxt)
+
+        self._ai_chat_send = send_msg
+        btn_send.MouseLeftButtonUp += lambda s, e: send_msg()
+        btn_new.MouseLeftButtonUp += create_new_chat
+        btn_mode.MouseLeftButtonUp += cycle_mode
+
+        def on_key(s, e):
+            if e.Key == System.Windows.Input.Key.Enter and not (System.Windows.Input.Keyboard.Modifiers & System.Windows.Input.ModifierKeys.Shift):
+                e.Handled = True
+                send_msg()
+            elif e.Key == System.Windows.Input.Key.Escape:
+                e.Handled = True
+                chat_win.Hide()
+        tb_in.KeyDown += on_key
+
+        apply_mode_badge(self._ai_mode or u"standard")
+        render_chat_tabs()
+        render_history()
+        pull_chats_from_site()
+        chat_win.Show()
+        chat_win.Activate()
+        tb_in.Focus()
+        if initial_prompt:
+            send_msg(initial_prompt)
+
+    def tkx_ai_execute_action(self, uiapp_, act_id):
+        try:
+            ad = uiapp_.ActiveUIDocument
+            if ad is None:
+                return
+            d = ad.Document
+            if act_id == u"run_audit":
+                self.tkx_audit_start()
+            elif act_id == u"open_room_sets":
+                self.mod_run(os.path.join(self.mod_dir(), u"Room_Sets.py"), u"Room Sets")
+            elif act_id == u"copy_sheet_ann":
+                self.tools_go("copysheetann")
+            elif act_id == u"paste_sheet_ann":
+                self.tools_go("pastesheetann")
+            elif act_id == u"pin_levels_grids":
+                ids = []
+                for bic in (DB.BuiltInCategory.OST_Levels, DB.BuiltInCategory.OST_Grids):
+                    for el in FilteredElementCollector(d).OfCategory(bic).WhereElementIsNotElementType():
+                        if not el.Pinned:
+                            ids.append(el)
+                if not ids:
+                    self.hdr_toast(u"All levels & grids are already pinned")
+                    return
+                t = Transaction(d, u"Datum AI: Pin Levels & Grids")
+                t.Start()
+                for el in ids:
+                    el.Pinned = True
+                t.Commit()
+                self.hdr_toast(u"Pinned {} levels & grids".format(len(ids)))
+            elif act_id in (u"isolate_warnings", u"isolate_duplicates", u"isolate_cad", u"isolate_inplace", u"isolate_no_fire_rating"):
+                target_ids = List[ElementId]()
+                if act_id in (u"isolate_warnings", u"isolate_duplicates"):
+                    seen = set()
+                    for w in d.GetWarnings():
+                        desc = unicode(w.GetDescriptionText() or u"").lower()
+                        if act_id == u"isolate_duplicates" and u"identical" not in desc and u"duplicate" not in desc:
+                            continue
+                        for eid in w.GetFailingElements():
+                            iv = id_value(eid)
+                            if iv not in seen:
+                                seen.add(iv)
+                                target_ids.Add(eid)
+                elif act_id == u"isolate_cad":
+                    for el in FilteredElementCollector(d).OfClass(DB.ImportInstance):
+                        target_ids.Add(el.Id)
+                elif act_id == u"isolate_inplace":
+                    for fi in FilteredElementCollector(d).OfClass(DB.FamilyInstance):
+                        try:
+                            if fi.Symbol and fi.Symbol.Family and fi.Symbol.Family.IsInPlace:
+                                target_ids.Add(fi.Id)
+                        except Exception:
+                            pass
+                elif act_id == u"isolate_no_fire_rating":
+                    for el in FilteredElementCollector(d).OfCategory(DB.BuiltInCategory.OST_Walls).WhereElementIsNotElementType():
+                        et = d.GetElement(el.GetTypeId())
+                        pr = (et.LookupParameter(u"Fire Rating") if et else None) or el.LookupParameter(u"Fire Rating")
+                        val = (pr.AsString() or pr.AsValueString() or u"").strip() if (pr and pr.HasValue) else u""
+                        if not val:
+                            target_ids.Add(el.Id)
+                if target_ids.Count == 0:
+                    self.hdr_toast(u"No matching elements found")
+                    return
+                v = tkx_pick_3d(uiapp_, ad, d) or d.ActiveView
+                if v is not None:
+                    t = Transaction(d, u"Datum AI: Isolate Elements")
+                    t.Start()
+                    v.IsolateElementsTemporary(target_ids)
+                    t.Commit()
+                    ad.ActiveView = v
+                ad.Selection.SetElementIds(target_ids)
+                self.hdr_toast(u"Isolated {} elements".format(target_ids.Count))
+        except Exception as ex:
+            tk_log(u"tkx_ai_execute_action {}: {}".format(act_id, ex))
+            self.hdr_toast(u"Action error: {}".format(err_text(ex)))
+
+    def tkx_palette_open(self, initial_query=None):
         tk_log(u"tkx_palette_open: start")
         if self.closed:
             return
         if self._tkx_pal is not None:
             try:
                 self._tkx_pal.Activate()
+                if initial_query:
+                    pq = self._tkx_pal.FindName(u"palQ")
+                    if pq is not None:
+                        pq.Text = unicode(initial_query)
+                        pq.CaretIndex = len(pq.Text)
                 return
             except Exception:
                 self._tkx_pal = None
@@ -23934,6 +24663,7 @@ class TkxMixin(object):
         names = {}
         for n in (u"palQ", u"palHint", u"palSv", u"palList", u"palQuick"):
             names[n] = pal.FindName(n)
+        self._tkx_pal_init_q = unicode(initial_query) if initial_query else u""
         sel_ctx = datum_read_selection(uiapp)
         d_cfg = datum_get_cfg()
         st = {
@@ -24204,11 +24934,17 @@ class TkxMixin(object):
         q.TextChanged += lambda s, e: render()
         self._tkx_pal_render = render
         self.tkx_sp_ensure()
-        render(skip_fetch=True)
+        init_q = getattr(self, u"_tkx_pal_init_q", u"")
+        self._tkx_pal_init_q = u""
+        if init_q:
+            q.Text = init_q
+            q.CaretIndex = len(init_q)
+        else:
+            render(skip_fetch=True)
         pal.Show()
         pal.Activate()
         q.Focus()
-        fetch_datum(u"")
+        fetch_datum(init_q)
 
     def tkx_palette_close(self):
         pal = self._tkx_pal
@@ -24910,26 +25646,117 @@ for _n in list(TkxMixin.__dict__.keys()):
 
 
 
-w = PrintSetWindow()
-tk_log(u'before Show()')
-if not getattr(w, "_mini", False):
-    w.win.Show()   # modeless
-else:
-    # icon mode: the window is loaded invisibly (Loaded: indexing, etc. work as always), then hidden; the panel opens on a click on the icon
-    try:
-        w.win.Opacity = 0.0
-        w.win.ShowActivated = False
+def datum_ribbon_action(key):
+    """Called by the Datum ribbon (DatumToolkit.dll) for pinned tools: makes sure Toolkit is running, then runs the tool."""
+    prev = _TK_MAIN[0] if _TK_MAIN else None
+    if prev is None or getattr(prev, "closed", True):
+        prev = _datum_launch_or_wake()
+    if prev is None:
+        return
+    tk_log(u"ribbon action: {}".format(key))
+    if key == u"home" or key.startswith(u"health:"):
+        mkey = key.split(u":", 1)[1] if u":" in key else None
+        try:
+            if getattr(prev, "_mini", False):
+                prev.mini_set(False, save=False)
+            elif not prev.win.IsVisible:
+                prev.win.Show()
+            prev.show_tab(4, save=False)
+            if mkey:
+                prev._tkx_sel = mkey
+                prev.tkx_audit_render()
+            prev.win.Activate()
+        except Exception as ex_:
+            tk_log(u"ribbon home/health: {}".format(ex_))
+    elif key.startswith(u"search:"):
+        q = key.split(u":", 1)[1]
+        try:
+            prev.tkx_palette_open(q)
+        except Exception as ex_:
+            tk_log(u"ribbon search: {}".format(ex_))
+    elif key == u"ai" or key.startswith(u"ai:"):
+        q = key.split(u":", 1)[1] if u":" in key else None
+        try:
+            prev.tkx_ai_chat_open(q)
+        except Exception as ex_:
+            tk_log(u"ribbon ai chat: {}".format(ex_))
+    elif key == u"login":
+        try:
+            prev.tkx_datum_open_login()
+        except Exception as ex_:
+            tk_log(u"ribbon login: {}".format(ex_))
+    elif key == u"sync":
+        try:
+            ud = uiapp.ActiveUIDocument
+            d = ud.Document if ud else None
+            cmd = PostableCommand.SynchronizeAndModifySettings if (d is not None and d.IsWorkshared) else PostableCommand.Save
+            uiapp.PostCommand(RevitCommandId.LookupPostableCommandId(cmd))
+        except Exception as ex_:
+            tk_log(u"ribbon sync: {}".format(ex_))
+    elif key == u"audit":
+        prev.tkx_audit_start()
+    else:
+        prev.tools_go(str(key))
 
-        def _tk_hide_after_load(s_, e_):
-            try:
-                if getattr(w, "_mini", False) and not getattr(w, "_mini_prog", False):
-                    w.win.Hide()
-            except Exception as ex_:
-                tk_log(u"hide after load: {}".format(ex_))
-            w.win.Opacity = 1.0
-            w.win.ShowActivated = True
-        w.win.Loaded += _tk_hide_after_load
-        w.win.Show()
+
+def _datum_launch_or_wake():
+    try:
+        r_ = tkx_audit_load()
+        hp_ = os.path.join(TKX_DIR, "health_pane.tsv")
+        if r_ and (not os.path.exists(hp_) or os.path.getmtime(hp_) < os.path.getmtime(TKX_AUDIT_PATH)):
+            tkx_health_export(r_, os.path.getmtime(TKX_AUDIT_PATH))
     except Exception as ex_:
-        tk_log(u"mini startup show: {}".format(ex_))
-tk_log(u'after Show()')
+        tk_log(u"health init export: {}".format(ex_))
+    is_autostart = bool(globals().get("__datum_autostart__", False))
+    prev = _TK_MAIN[0] if _TK_MAIN else None
+    if prev is not None and not getattr(prev, "closed", True):
+        if is_autostart:
+            tk_log(u"autostart skipped: Toolkit already running")
+            return prev
+        try:
+            tk_log(u"ribbon wake: existing Toolkit instance")
+            if getattr(prev, "_mini", False):
+                prev.mini_set(False, save=False)
+            else:
+                if not prev.win.IsVisible:
+                    prev.win.Show()
+                if not prev.isl.get("open", False):
+                    prev.island_set(True)
+            try:
+                prev.win.Activate()
+            except Exception:
+                pass
+            return prev
+        except Exception as ex_:
+            tk_log(u"ribbon wake fallback to new instance: {}".format(ex_))
+
+    w = PrintSetWindow()
+    tk_log(u'before Show() (autostart={})'.format(is_autostart))
+    if not getattr(w, "_mini", False):
+        w.win.Show()   # modeless
+    else:
+        # icon mode: the window is loaded invisibly (Loaded: indexing, etc. work as always), then hidden; the panel opens on a click on the icon
+        try:
+            w.win.Opacity = 0.0
+            w.win.ShowActivated = False
+
+            def _tk_hide_after_load(s_, e_):
+                try:
+                    if getattr(w, "_mini", False) and not getattr(w, "_mini_prog", False):
+                        w.win.Hide()
+                except Exception as ex_:
+                    tk_log(u"hide after load: {}".format(ex_))
+                w.win.Opacity = 1.0
+                w.win.ShowActivated = True
+            w.win.Loaded += _tk_hide_after_load
+            w.win.Show()
+        except Exception as ex_:
+            tk_log(u"mini startup show: {}".format(ex_))
+    tk_log(u'after Show()')
+    return w
+
+
+w = _datum_launch_or_wake()
+
+
+

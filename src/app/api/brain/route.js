@@ -65,6 +65,7 @@ async function resolveOwnerIdentity(req, admin, bodyEmail = '') {
   const emailHint = bodyEmail || new URL(req.url).searchParams.get('email') || '';
   const auth = await authenticateEdgeRequest(req, admin, {
     allowGuest: false,
+    allowRevitScope: true,
     bodyEmail: emailHint,
   });
   if (!auth.ok) {
@@ -572,6 +573,44 @@ export async function POST(req) {
       );
       if (!delRes.ok) return jsonResp({ error: `Resource delete failed (${delRes.status})` }, 502);
       return jsonResp({ ok: true, deletedId: id });
+    }
+
+    if (action === 'chats_sync') {
+      const chats = sanitizeChats(body.chats);
+      const activeChatId = body.activeChatId ? String(body.activeChatId) : null;
+      const curRes = await fetch(
+        `${admin.url}/rest/v1/user_brain_state?owner_email=eq.${encodeURIComponent(ident.ownerEmail)}&select=owner_email&limit=1`,
+        { headers: admin.headers }
+      );
+      const curRows = curRes.ok ? await curRes.json() : [];
+      const exists = Array.isArray(curRows) && curRows.length > 0;
+      const upRes = exists
+        ? await fetch(
+            `${admin.url}/rest/v1/user_brain_state?owner_email=eq.${encodeURIComponent(ident.ownerEmail)}`,
+            {
+              method: 'PATCH',
+              headers: { ...admin.headers, Prefer: 'return=representation' },
+              body: JSON.stringify({ chats, active_chat_id: activeChatId }),
+            }
+          )
+        : await fetch(`${admin.url}/rest/v1/user_brain_state?on_conflict=owner_email`, {
+            method: 'POST',
+            headers: {
+              ...admin.headers,
+              Prefer: 'resolution=merge-duplicates,return=representation',
+            },
+            body: JSON.stringify({
+              owner_email: ident.ownerEmail,
+              user_id: ident.userId,
+              chats,
+              active_chat_id: activeChatId,
+            }),
+          });
+      if (!upRes.ok) {
+        return jsonResp({ error: `Chat sync failed (${upRes.status})` }, 502);
+      }
+      const rows = await upRes.json();
+      return jsonResp({ ok: true, state: mapState(rows[0], ident.ownerEmail) });
     }
 
     if (action === 'state_sync') {

@@ -130,10 +130,25 @@ async function synthesizeWithOptionalLlm(body, baseResult, aiMode = 'standard') 
     '1. If relevant library excerpts, personal tasks, or private notes are provided below AND directly answer the user question, prioritize them and preserve [1], [2], [3] citation markers inline after claims.',
     '2. IMPORTANT: If the user is just greeting you (e.g. "Дарова", "Привіт", "Hello"), making casual/off-topic conversation (e.g. about anime, life, jokes), or asking a general question that the provided excerpts do NOT directly answer, ignore the excerpts completely — DO NOT force-mention random doors/walls/scripts from the excerpts and DO NOT output [1], [2] citation markers.',
     '3. If no exact document in the library answers the question (or Retrieved library excerpts is empty), DO NOT refuse or say "not found in library" — answer using your own general BIM, Revit, Dynamo, pyRevit, AEC engineering, and technical knowledge!',
-    '4. Reply in the same language as the user question (Ukrainian or English). Keep formatting clean with short paragraphs, code blocks, or bullet points.',
+    '4. If [LIVE REVIT CONTEXT] is provided, use the exact open model name, active view, selected elements (category, family, type, parameters, wall layers), and model health numbers to give specific, practical advice.',
+    '5. When the user asks you to perform an action in Revit (isolate warnings, duplicates, CAD, in-place families, walls without fire rating, pin levels/grids, run audit, open Room Sets, copy/paste sheet annotations), append one or more action tags at the very end of your reply:',
+    '   [[REVIT_ACTION:isolate_warnings|Isolate Warnings in 3D]]',
+    '   [[REVIT_ACTION:isolate_duplicates|Isolate Duplicates in 3D]]',
+    '   [[REVIT_ACTION:isolate_cad|Isolate CAD Imports]]',
+    '   [[REVIT_ACTION:isolate_inplace|Isolate In-Place Families]]',
+    '   [[REVIT_ACTION:isolate_no_fire_rating|Isolate Walls Without Fire Rating]]',
+    '   [[REVIT_ACTION:pin_levels_grids|Pin All Levels & Grids]]',
+    '   [[REVIT_ACTION:run_audit|Run Model Health Audit]]',
+    '   [[REVIT_ACTION:open_room_sets|Open Room Sets]]',
+    '6. Reply in the same language as the user question (Ukrainian or English). Keep formatting clean with short paragraphs, code blocks, or bullet points.',
   ].join('\n');
 
+  const revitCtxBlock = body?.revitContext
+    ? `[LIVE REVIT CONTEXT]\n${typeof body.revitContext === 'string' ? body.revitContext : JSON.stringify(body.revitContext)}`
+    : '';
+
   const userPrompt = [
+    revitCtxBlock,
     history ? `Conversation history:\n${history}` : '',
     contextBlock ? `Retrieved library excerpts:\n${contextBlock}` : 'Retrieved library excerpts: (none matched — use general Revit/BIM/engineering knowledge)',
     `Question: ${query}`,
