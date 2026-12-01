@@ -2510,6 +2510,17 @@ export function Reader(p) {
                         }
                         const tx = e.clipboardData.getData('text/plain');
                         if (!tx) return;
+                        const selObj = getSelection();
+                        const anchorEl =
+                          selObj && selObj.anchorNode
+                            ? selObj.anchorNode.nodeType === 3
+                              ? selObj.anchorNode.parentElement
+                              : selObj.anchorNode
+                            : null;
+                        if (anchorEl && anchorEl.closest && anchorEl.closest('pre')) {
+                          document.execCommand('insertText', false, tx);
+                          return;
+                        }
                         const u = tx.trim();
                         if (/^https?:\/\/\S+\.(?:png|jpe?g|webp|gif|svg)(?:\?\S*)?$/i.test(u)) {
                           put(
