@@ -291,6 +291,7 @@ export function App() {
               token: out.d.token,
               email: u.email || email,
               name: u.name || name,
+              avatar: authSession.claims.avatar || u.avatar || "",
               role: u.role || role,
             });
             window.location.replace(`${cbUrl}?${qs.toString()}`);

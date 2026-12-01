@@ -8239,37 +8239,70 @@ def datum_profile_cache_write(cfg):
         pass
 
 
+def datum_clear_profile_cache():
+    base_dir = os.path.dirname(SET_PATH)
+    for fn in ("avatar.jpg", "avatar.url", "profile_info.tsv"):
+        try:
+            p = os.path.join(base_dir, fn)
+            if os.path.exists(p):
+                os.remove(p)
+        except Exception:
+            pass
+
+
 def datum_sync_avatar_async(avatar_url, on_ready=None):
-    if not avatar_url:
-        return
+    """Prefers the avatar stored on the Datum site (users directory) so it matches the website; falls back to the Google one."""
     base_dir = os.path.dirname(SET_PATH)
     av_path = os.path.join(base_dir, "avatar.jpg")
     url_file = os.path.join(base_dir, "avatar.url")
-    try:
-        if os.path.exists(av_path) and os.path.exists(url_file):
-            with codecs.open(url_file, "r", "utf-8") as f:
-                if f.read().strip() == avatar_url:
-                    return
-    except Exception:
-        pass
 
     def worker():
         try:
+            cfg0 = datum_get_cfg()
+            if not cfg0.get(u"token"):
+                return
+            # the website shows the avatar from the session (Google) token claims, so use exactly that one first
+            src = avatar_url or u""
+            if not src:
+                try:
+                    me = (cfg0.get(u"email") or u"").lower()
+                    res = datum_http_json("/api/users", payload=None, timeout=10.0)
+                    for u_ in (res.get("users") or []) if isinstance(res, dict) else []:
+                        if unicode(u_.get("email") or u"").lower() == me and u_.get("avatar"):
+                            src = unicode(u_.get("avatar"))
+                            break
+                except Exception as ex_:
+                    tk_log(u"avatar directory lookup: {}".format(ex_))
+            if not src:
+                return
+            key = unicode(src)[:300]
             try:
-                from urllib2 import urlopen as _urlopen
-            except ImportError:
-                from urllib.request import urlopen as _urlopen
-            try:
-                System.Net.ServicePointManager.SecurityProtocol = System.Net.SecurityProtocolType.Tls12
+                if os.path.exists(av_path) and os.path.exists(url_file):
+                    with codecs.open(url_file, "r", "utf-8") as f:
+                        if f.read().strip() == key:
+                            return
             except Exception:
                 pass
-            resp = _urlopen(str(avatar_url), timeout=8.0)
-            data = resp.read()
+            if src.startswith(u"data:"):
+                import base64
+                data = base64.b64decode(str(src.split(u",", 1)[1]))
+            else:
+                if src.startswith(u"/"):
+                    src = cfg0[u"url"] + src
+                try:
+                    from urllib2 import urlopen as _urlopen
+                except ImportError:
+                    from urllib.request import urlopen as _urlopen
+                try:
+                    System.Net.ServicePointManager.SecurityProtocol = System.Net.SecurityProtocolType.Tls12
+                except Exception:
+                    pass
+                data = _urlopen(str(src), timeout=8.0).read()
             if data and len(data) > 100:
                 with open(av_path, "wb") as f:
                     f.write(data)
                 with codecs.open(url_file, "w", "utf-8") as f:
-                    f.write(unicode(avatar_url))
+                    f.write(key)
                 datum_profile_cache_write(datum_get_cfg())
                 if on_ready is not None:
                     on_ready()
@@ -8302,7 +8335,7 @@ def datum_get_cfg():
     }
 
 
-def datum_save_cfg(url=None, token=None, user=None, role=None):
+def datum_save_cfg(url=None, token=None, user=None, role=None, email=None, avatar=None):
     s = load_settings()
     if url is not None:
         s["datum_url"] = unicode(url).strip().rstrip(u"/") or DATUM_DEFAULT_URL
@@ -8315,6 +8348,10 @@ def datum_save_cfg(url=None, token=None, user=None, role=None):
         s["datum_user"] = unicode(user)
     if role is not None:
         s["datum_role"] = unicode(role)
+    if email is not None:
+        s["datum_email"] = unicode(email)
+    if avatar is not None:
+        s["datum_avatar"] = unicode(avatar)
     save_settings(s)
 
 
@@ -8732,15 +8769,20 @@ def datum_open_login_dialog(owner_hwnd=None, on_done=None):
                         return
                     stop_oauth()
                     u_name = res.get(u"name") or res.get(u"email") or u"Google User"
+                    u_email = res.get(u"email") or u""
+                    u_avatar = res.get(u"avatar") or u""
+                    datum_clear_profile_cache()
                     datum_save_cfg(
                         url=oauth_state[u"srv_url"],
                         token=res.get(u"token") or u"",
                         user=u_name,
                         role=res.get(u"role") or u"Member",
+                        email=u_email,
+                        avatar=u_avatar,
                     )
                     w.Close()
                     if on_done:
-                        on_done({u"name": u_name, u"email": res.get(u"email") or u"", u"role": res.get(u"role") or u"Member"})
+                        on_done({u"name": u_name, u"email": u_email, u"avatar": u_avatar, u"role": res.get(u"role") or u"Member"})
 
                 tm.Tick += on_poll
                 oauth_state[u"timer"] = tm
@@ -8770,6 +8812,14 @@ def datum_open_login_dialog(owner_hwnd=None, on_done=None):
 
         def do_signout(s, e):
             datum_save_cfg(token=u"", user=u"", role=u"Guest")
+            try:
+                st_ = load_settings()
+                for k_ in ("datum_email", "datum_avatar"):
+                    st_.pop(k_, None)
+                save_settings(st_)
+            except Exception:
+                pass
+            datum_clear_profile_cache()
             w.Close()
             if on_done:
                 on_done(None)
@@ -22346,11 +22396,17 @@ class TkxMixin(object):
     def tkx_datum_refresh_badge(self):
         try:
             cfg = datum_get_cfg()
+            if not cfg.get(u"token"):
+                datum_clear_profile_cache()
+                cfg[u"user"] = u""
+                cfg[u"email"] = u""
+                cfg[u"avatar"] = u""
             usr = (cfg.get(u"user") or u"").strip()
             eml = (cfg.get(u"email") or u"").strip()
             role = (cfg.get(u"role") or u"Member").strip()
             av_url = (cfg.get(u"avatar") or u"").strip()
-            datum_profile_cache_write(cfg)
+            if usr or eml:
+                datum_profile_cache_write(cfg)
             tb = self.win.FindName(u"tbDatumAuth")
             tb_title = self.win.FindName(u"tbDatumUserTitle")
             tb_sub = self.win.FindName(u"tbDatumUserSub")
@@ -22381,19 +22437,29 @@ class TkxMixin(object):
                         bd_av.Background = ib
                         if tb_av is not None:
                             tb_av.Visibility = Visibility.Collapsed
-                    except Exception:
-                        pass
-                elif av_url:
+                    except Exception as ex_av:
+                        tk_log(u"badge avatar load: {}".format(ex_av))
+                        if tb_av is not None:
+                            tb_av.Visibility = Visibility.Visible
+                else:
+                    if bd_av is not None:
+                        lgb = System.Windows.Media.LinearGradientBrush(
+                            System.Windows.Media.Color.FromRgb(41, 151, 255),
+                            System.Windows.Media.Color.FromRgb(94, 92, 230),
+                            System.Windows.Point(0, 0),
+                            System.Windows.Point(1, 1),
+                        )
+                        bd_av.Background = lgb
                     if tb_av is not None:
                         tb_av.Visibility = Visibility.Visible
-                    def _on_av():
-                        try:
-                            from System import Action
-                            if self.win is not None:
-                                self.win.Dispatcher.Invoke(Action(self.tkx_datum_refresh_badge))
-                        except Exception:
-                            pass
-                    datum_sync_avatar_async(av_url, _on_av)
+                def _on_av():
+                    try:
+                        from System import Action
+                        if self.win is not None:
+                            self.win.Dispatcher.Invoke(Action(self.tkx_datum_refresh_badge))
+                    except Exception:
+                        pass
+                datum_sync_avatar_async(av_url, _on_av)
             else:
                 if tb is not None:
                     tb.Text = u"Sign in"
@@ -25757,6 +25823,8 @@ def _datum_launch_or_wake():
 
 
 w = _datum_launch_or_wake()
+
+
 
 
 

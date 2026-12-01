@@ -1,4 +1,4 @@
-import {
+﻿import {
   APP_TO_DB_ROLE,
   DB_TO_APP_ROLE,
   authenticateEdgeRequest,
@@ -168,7 +168,7 @@ export async function GET(req) {
     return jsonResp({ configured: false, users: [], teams: [] });
   }
   try {
-    const auth = await authenticateEdgeRequest(req, admin, { allowGuest: false });
+    const auth = await authenticateEdgeRequest(req, admin, { allowGuest: false, allowRevitScope: true });
     if (!auth.ok) {
       return jsonResp(
         { error: auth.error, accessDenied: Boolean(auth.accessDenied), code: auth.code || '' },

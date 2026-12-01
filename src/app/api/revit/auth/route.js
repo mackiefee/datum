@@ -103,10 +103,12 @@ export async function POST(req) {
     }
 
     const appRole = mapDbRole(auth.caller.role, 'Member');
+    const avatarUrl = (auth.dbUser && auth.dbUser.avatar_url) || auth.caller.avatar || '';
     const user = {
       id: auth.caller.id || `revit-${auth.caller.email.split('@')[0]}`,
       name: auth.caller.name,
       email: auth.caller.email,
+      avatar: avatarUrl,
       role: appRole,
     };
 
@@ -114,6 +116,7 @@ export async function POST(req) {
       sub: user.id,
       email: user.email,
       name: user.name,
+      avatar: user.avatar,
       role: user.role,
       scope: 'revit_lookup_only',
       client: 'revit-plugin',
