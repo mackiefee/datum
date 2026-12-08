@@ -11,6 +11,7 @@ import {
   isDoneStatus,
   getDoneStatus,
   getFirstActiveStatus,
+  linkDisplayHost,
   linkDisplayName,
 } from '../../utils/planner.js';
 

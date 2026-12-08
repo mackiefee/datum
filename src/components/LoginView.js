@@ -327,6 +327,7 @@ export function LoginView({ initialError = '', onSignedIn }) {
               key=${s.img}
               src=${s.img}
               alt=${s.title}
+              aria-hidden=${i !== slideIdx}
               loading="eager"
               decoding="async"
               className=${'lgn-sc-img' + (i === slideIdx ? ' is-active' : '')}

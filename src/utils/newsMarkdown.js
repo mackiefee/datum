@@ -1,5 +1,8 @@
+import { STG, DISC, TODAY } from '../config/constants.js';
 import { md, inl, plain } from './markdown.js';
 import { safeUrl, stripUnsafeHtml } from './sanitizeCore.js';
+
+export const NEWS_SEED_ID_BASE = 10000;
 
 const WEBFLOW_QUOTE_IMG_RE = /_Quote(?:%20|\s|\(|\)|_|\d)*\.(?:jpg|jpeg|png|webp)$/i;
 const MD_IMAGE_LINE_RE = /^!\[([^\]]*)\]\((img:\w+|(?:https?:\/\/|\/api\/upload\?|data:image\/)(?:[^\s|()]|\([^)\s]*\))+)(?:\|(\d+))?\)\s*$/;
@@ -805,3 +808,135 @@ export const NEWS_TPL = {
     ':::',
   ].join('\n\n'),
 };
+
+export function buildSeedNewsResources(seedPosts = [], quickUpdates = []) {
+  const combined = [...(Array.isArray(quickUpdates) ? quickUpdates : []), ...(Array.isArray(seedPosts) ? seedPosts : [])];
+  return combined.map((post, idx) => {
+    const id = NEWS_SEED_ID_BASE + idx + 1;
+    const status = post.status === 'Draft' ? 'Draft' : 'Approved';
+    const upd = post.date || TODAY;
+    return {
+      id,
+      newsSeedKey: post.id || `news-seed-${id}`,
+      slug: post.slug || '',
+      node: 'c10-ovw-std',
+      type: 'news',
+      status,
+      vis: 'Internal',
+      stage: STG[0],
+      disc: DISC.includes(post.dept) ? post.dept : 'VDC',
+      title: post.title || '',
+      desc: post.summary || '',
+      url: '',
+      cover: post.cover || '',
+      accentColor: post.accentColor || '',
+      feedCategory: post.category || 'company',
+      feedKind: post.kind || 'article',
+      project: post.project || 'General',
+      featured: Boolean(post.featured),
+      pinned: Boolean(post.pinned),
+      codeSnippet: post.codeSnippet || '',
+      readTime: post.readTime || '2 min',
+      body: post.body || '',
+      bodyHtml: post.bodyHtml || '',
+      bodyFormat: post.body ? 'markdown' : 'html',
+      tags: Array.isArray(post.tags) ? post.tags : [],
+      links: Array.isArray(post.linkedDocIds)
+        ? post.linkedDocIds.map((d) => [Number(d), 'soft']).filter(([n]) => Number.isFinite(n))
+        : [],
+      c: [],
+      publicAttachments: [],
+      author: post.author || 'Datum Team',
+      upd,
+      verified: upd,
+      v: [{ n: 1, by: post.author || 'Datum Team', d: upd, note: 'Published', body: post.body || '' }],
+    };
+  });
+}
+
+export function mergeSeedNewsIntoRes(list = [], { seedPosts = [], quickUpdates = [], legacyOverrides = null, deletedNewsKeys = [] } = {}) {
+  const baseList = Array.isArray(list) ? [...list] : [];
+  const deleted = new Set([
+    ...(Array.isArray(deletedNewsKeys) ? deletedNewsKeys : []).map(String),
+    ...(Array.isArray(legacyOverrides?.deletedIds) ? legacyOverrides.deletedIds : []).map(String),
+  ]);
+
+  const seenIds = new Set(baseList.map((x) => x && Number(x.id)).filter(Number.isFinite));
+  const seenKeys = new Set(baseList.map((x) => x && x.newsSeedKey).filter(Boolean).map(String));
+  const seedItems = buildSeedNewsResources(seedPosts, quickUpdates);
+  const seedByKey = new Map(seedItems.map((s) => [s.newsSeedKey, s]));
+
+  const customList = Array.isArray(legacyOverrides?.custom) ? legacyOverrides.custom : [];
+  const migratedCustom = [];
+  let customOffset = 1;
+  for (const raw of customList) {
+    if (!raw || deleted.has(String(raw.id))) continue;
+    const rawKey = String(raw.newsSeedKey || raw.id || '');
+    if (seenKeys.has(rawKey)) continue;
+
+    // Preserve seed deterministic numeric ID when custom override modified a seeded article
+    const seedMatch = seedByKey.get(rawKey);
+    const numId = seedMatch
+      ? seedMatch.id
+      : Number.isFinite(Number(raw.id))
+      ? Number(raw.id)
+      : Date.now() + customOffset++;
+
+    if (seenIds.has(numId)) continue;
+    seenIds.add(numId);
+    if (rawKey) seenKeys.add(rawKey);
+
+    const status =
+      raw.status === 'Published' || raw.status === 'Approved' ? 'Approved' : raw.status || 'Draft';
+    const upd = raw.date || TODAY;
+    const linkedDocIds = Array.isArray(raw.linkedDocIds)
+      ? raw.linkedDocIds
+      : extractLinkedDocIds(raw.body || '');
+
+    migratedCustom.push({
+      id: numId,
+      newsSeedKey: rawKey || undefined,
+      slug: raw.slug || '',
+      node: 'c10-ovw-std',
+      type: 'news',
+      status,
+      vis: 'Internal',
+      stage: STG[0],
+      disc: DISC.includes(raw.dept) ? raw.dept : 'VDC',
+      title: raw.title || '',
+      desc: raw.summary !== undefined ? raw.summary : raw.desc || '',
+      url: '',
+      cover: raw.cover || '',
+      accentColor: raw.accentColor || '',
+      feedCategory: raw.category || raw.feedCategory || 'technical',
+      feedKind: raw.kind || raw.feedKind || 'article',
+      project: raw.project || 'General',
+      featured: Boolean(raw.featured),
+      pinned: Boolean(raw.pinned),
+      codeSnippet: raw.codeSnippet || '',
+      readTime: raw.readTime || estimateReadTime(raw.body || raw.bodyHtml || ''),
+      body: raw.body || '',
+      bodyHtml: raw.bodyHtml || '',
+      bodyFormat: raw.body ? 'markdown' : raw.bodyFormat || 'html',
+      tags: Array.isArray(raw.tags) ? raw.tags : [],
+      links: linkedDocIds.map((d) => [Number(d), 'soft']).filter(([n]) => Number.isFinite(n)),
+      c: Array.isArray(raw.c) ? raw.c : [],
+      publicAttachments: [],
+      author: raw.author || 'Team',
+      upd,
+      verified: upd,
+      v: [{ n: 1, by: raw.author || 'Team', d: upd, note: status === 'Approved' ? 'Published' : 'Draft', body: raw.body || '' }],
+    });
+  }
+
+  const additions = [];
+  for (const seedItem of seedItems) {
+    if (deleted.has(seedItem.newsSeedKey) || deleted.has(String(seedItem.id))) continue;
+    if (seenIds.has(seedItem.id) || seenKeys.has(seedItem.newsSeedKey)) continue;
+    seenIds.add(seedItem.id);
+    seenKeys.add(seedItem.newsSeedKey);
+    additions.push(seedItem);
+  }
+
+  return [...migratedCustom, ...baseList, ...additions];
+}

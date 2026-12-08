@@ -7,7 +7,7 @@ import { safeUrl } from '../../utils/sanitizeCore.js';
 import { Ic, DatumMark } from '../../components/Icon.js';
 import { Avatar, Pill } from '../../components/Badge.js';
 import { ActionMenuButton } from '../../components/Select.js';
-import { NEWS_CATEGORIES } from '../../config/newsCategories.js';
+import { NEWS_CATEGORIES, BENTO_STAT_PHOTO, BENTO_WIDE_PHOTO } from '../../config/newsCategories.js';
 import { resolveMediaUrl } from '../../utils/newsMarkdown.js';
 import { ArticleBlocksView, parseArticleBlocks } from './ArticleBlocksView.js';
 
@@ -44,7 +44,7 @@ function findCleanBackdrop(post, imgs = {}) {
 
 function resolveHeroBackdrop(post, imgs = {}) {
   const hit = findCleanBackdrop(post, imgs);
-  return hit.src || resolveMediaUrl((post && post.cover) || '', imgs) || '';
+  return hit.src || resolveMediaUrl((post && post.cover) || '', imgs) || BENTO_WIDE_PHOTO;
 }
 
 function parseReadMinutes(readTime) {
@@ -184,6 +184,11 @@ export function NewsfeedView({
         return String(b.date || '').localeCompare(String(a.date || ''));
       });
   }, [docs, isGuest]);
+
+  const publishedStoryCount = useMemo(
+    () => allNewsPosts.filter((p) => p.status !== 'Draft' && p.kind !== 'update').length,
+    [allNewsPosts]
+  );
 
   // Live Datum KB Pulse entries (Approved Standards, Scripts & Tools, Starter Kits, Team Activities)
   const kbPulseEntries = useMemo(() => {
@@ -997,15 +1002,17 @@ export function NewsfeedView({
                 }}
                 onKeyDown=${(e) => e.key === 'Enter' && setCatTab('all')}
               >
+                <img src=${BENTO_STAT_PHOTO} alt="" loading="lazy" />
                 <div className="nf-bento-stat-shade" aria-hidden="true" />
                 <div className="nf-bento-stat-in">
                   <span>Published Stories & Case Studies</span>
-                  <strong>${allNewsPosts.length}</strong>
+                  <strong>${publishedStoryCount}</strong>
                 </div>
               </div>
             </div>
 
             <div className="nf-bento-wide">
+              <img src=${BENTO_WIDE_PHOTO} alt="" loading="lazy" />
               <div className="nf-bento-wide-shade" aria-hidden="true" />
               <div className="nf-bento-wide-in">
                 <h3>Behind the Project — how our teams coordinate and deliver landmark buildings</h3>

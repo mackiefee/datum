@@ -36,8 +36,16 @@ import { Pal } from './components/CommandPalette.js';
 import { parseRevitLinkUrl } from './utils/revitLink.js';
 import { KnowledgeSpaceView } from './features/space/KnowledgeSpaceView.js';
 import { normalizePlannerPrefs, isDoneStatus, getFirstActiveStatus } from './utils/planner.js';
-import { estimateReadTime, extractLinkedDocIds } from './utils/newsMarkdown.js';
+import { estimateReadTime, extractLinkedDocIds, mergeSeedNewsIntoRes } from './utils/newsMarkdown.js';
 import { plain } from './utils/markdown.js';
+
+let _newsPostsModulePromise = null;
+function loadSeedNewsModule() {
+  if (!_newsPostsModulePromise) {
+    _newsPostsModulePromise = import("./data/newsPosts.js").catch(() => null);
+  }
+  return _newsPostsModulePromise;
+}
 
 const viewLoading = () => html`<div className="datum-lazy-loading" aria-busy="true">Loading…</div>`;
 const Drawer = dynamic(() => import('./components/ResourceDrawer.js').then((m) => m.Drawer), { ssr: false });
@@ -562,6 +570,16 @@ export function App(props = {}) {
     teamAcks: "",
   });
 
+  const mergeLoadedSeedNews = (baseList, newsMod) => {
+    if (!newsMod) return baseList;
+    return mergeSeedNewsIntoRes(baseList, {
+      seedPosts: newsMod.SEED_NEWS_POSTS || [],
+      quickUpdates: newsMod.QUICK_UPDATE_SEEDS || [],
+      legacyOverrides: db.load("kb2-news-posts-v2", null),
+      deletedNewsKeys: deletedNewsRef.current,
+    });
+  };
+
   const refreshWorkspace = async (emailOverride = "") => {
     const callerEmail = (emailOverride || sessionEmail || "").trim().toLowerCase();
     if (!callerEmail) return null;
@@ -581,10 +599,13 @@ export function App(props = {}) {
       }
       if (!snap || !snap.configured) {
         if (!isGuest && (resRef.current.length === 0 || users.length === 0 || teams.length === 0)) {
-          const seedMod = await import("./data/seed.js").catch(() => null);
+          const [seedMod, newsMod] = await Promise.all([
+            import("./data/seed.js").catch(() => null),
+            loadSeedNewsModule(),
+          ]);
           if (seedMod) {
             if (resRef.current.length === 0) {
-              const localFallback = [seedMod.GUIDE, ...seedMod.SEED];
+              const localFallback = mergeLoadedSeedNews([seedMod.GUIDE, ...seedMod.SEED], newsMod);
               setRes(localFallback);
               resRef.current = localFallback;
             }
@@ -597,8 +618,15 @@ export function App(props = {}) {
 
       if (Array.isArray(snap.items) && snap.items.length > 0) {
         edgeClient.clearAiCache();
-        setRes(snap.items);
-        resRef.current = snap.items;
+        if (isGuest) {
+          setRes(snap.items);
+          resRef.current = snap.items;
+        } else {
+          const newsMod = await loadSeedNewsModule();
+          const merged = mergeLoadedSeedNews(snap.items, newsMod);
+          setRes(merged);
+          resRef.current = merged;
+        }
       } else if (isGuest && Array.isArray(snap.items)) {
         setRes(snap.items);
         resRef.current = snap.items;
@@ -653,6 +681,22 @@ export function App(props = {}) {
     if (!isGuest) refreshDirectory(sessionEmail);
     refreshWorkspace(sessionEmail);
   }, [sessionEmail, isGuest]);
+
+  useEffect(() => {
+    if (!authSession || isGuest) return undefined;
+    let alive = true;
+    loadSeedNewsModule().then((newsMod) => {
+      if (!alive || !newsMod) return;
+      setRes((prev) => {
+        const merged = mergeLoadedSeedNews(prev, newsMod);
+        resRef.current = merged;
+        return merged.length === prev.length ? prev : merged;
+      });
+    });
+    return () => {
+      alive = false;
+    };
+  }, [authSession, isGuest]);
 
   const dxr = useRef(null);
   const [sc, setSc] = useState(false);
@@ -1114,7 +1158,11 @@ export function App(props = {}) {
     const target = resRef.current.find((x) => x.id === id) || res.find((x) => x.id === id);
     const t = (target && target.title) || "";
     if (target && target.newsSeedKey) {
-      setDeletedNewsKeys((prev) => (prev.includes(target.newsSeedKey) ? prev : [...prev, target.newsSeedKey]));
+      const nextDeleted = deletedNewsRef.current.includes(target.newsSeedKey)
+        ? deletedNewsRef.current
+        : [...deletedNewsRef.current, target.newsSeedKey];
+      deletedNewsRef.current = nextDeleted;
+      setDeletedNewsKeys(nextDeleted);
     }
     db.invalidateArticle(id);
     edgeClient.clearAiCache();

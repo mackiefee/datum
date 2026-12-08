@@ -901,7 +901,7 @@ export function Reader(p) {
         }
       }
     }
-    if (!ed.current || !ed.current.contains(targetRange.commonAncestorContainer)) return;
+    if (!root.current || !root.current.contains(targetRange.commonAncestorContainer)) return;
     targetRange.deleteContents();
     targetRange.insertNode(document.createTextNode(out));
     sync();
@@ -1993,9 +1993,12 @@ export function Reader(p) {
     };
     document.addEventListener('keydown', k);
     return () => {
-      cancelAnimationFrame(rafId);
-      window.removeEventListener('scroll', updateScroll);
-      window.removeEventListener('resize', updateScroll);
+      if (scrollRafRef.current) {
+        cancelAnimationFrame(scrollRafRef.current);
+        scrollRafRef.current = 0;
+      }
+      window.removeEventListener('scroll', scheduleScroll);
+      window.removeEventListener('resize', scheduleScroll);
       document.removeEventListener('keydown', k);
     };
   }, [r.id, zm, sl, bm, lk, fbPop, figAct, selCount, tocItems]);

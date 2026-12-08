@@ -1,4 +1,4 @@
-import { ME, TODAY } from '../config/constants.js';
+import { TODAY } from '../config/constants.js';
 import { IMG0 } from './mediaMap.js';
 
 export { IMG0 };
@@ -62,7 +62,7 @@ export const GUIDE = mk({
   stage: "Construction",
   disc: "Interior",
   tags: ["C10_INTERIOR", "standard", "onboarding", "overview"],
-  author: ME,
+  author: "Maxim",
   upd: TODAY,
   links: [[101, "hard"], [102, "hard"], [104, "soft"], [128, "soft"]],
   body: `## Purpose & Scope of C10_INTERIOR
