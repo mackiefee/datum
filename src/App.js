@@ -420,6 +420,12 @@ export function App(props = {}) {
       setSpaceStageOpen(true);
       setView("kb");
       applied = true;
+    } else if (qView === "team" || qView === "people") {
+      setView("team");
+      applied = true;
+    } else if (qView === "admin") {
+      setView("admin");
+      applied = true;
     }
     if (qQuery) {
       setQ(qQuery);
@@ -723,13 +729,20 @@ export function App(props = {}) {
         e.preventDefault();
         setQcModal((prev) => (prev ? null : { mode: "task", doc: null }));
       }
-      if (e.key === "Escape" && navRef.current) {
-        e.preventDefault();
-        setNav(false);
-      }
+    };
+    const onNavEsc = (e) => {
+      if (e.key !== "Escape" || !navRef.current) return;
+      if (document.querySelector(".asel-menu, .qc-ov, .pdl-modal, .insp-dr, .nm-sheet-ov, .dw-lb-ov")) return;
+      e.preventDefault();
+      e.stopPropagation();
+      setNav(false);
     };
     document.addEventListener("keydown", k);
-    return () => document.removeEventListener("keydown", k);
+    document.addEventListener("keydown", onNavEsc, true);
+    return () => {
+      document.removeEventListener("keydown", k);
+      document.removeEventListener("keydown", onNavEsc, true);
+    };
   }, []);
 
   const flash = (t) => {

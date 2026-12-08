@@ -30,7 +30,7 @@ nextjs-portal,[data-nextjs-toast],[data-nextjs-dev-tools-button]{display:none!im
 .me-btn.open .me-chv{transform:rotate(90deg);color:var(--text)}
 .main{min-width:0}
 .bar{position:sticky;top:env(safe-area-inset-top,0px);z-index:20;display:flex;align-items:center;gap:10px;padding:10px 28px;background:var(--nav);backdrop-filter:saturate(180%) blur(24px);-webkit-backdrop-filter:saturate(180%) blur(24px);border-bottom:1px solid var(--line)}
-.ib{width:36px;height:36px;border-radius:50%;display:grid;place-items:center;background:var(--fill);position:relative;flex:none;transition:background .15s,transform .15s}
+.ib{width:36px;height:36px;padding:0;line-height:1;border-radius:50%;display:grid;place-items:center;background:var(--fill);position:relative;flex:none;transition:background .15s,transform .15s}
 .ib:hover{background:var(--fill2)}.ib:active{transform:scale(.94)}
 .ib .dot{position:absolute;top:-3px;right:-3px;min-width:18px;height:18px;border-radius:9px;background:#ff3b30;color:#fff;font-size:11px;font-weight:600;display:grid;place-items:center;padding:0 4px;box-shadow:0 0 0 2px var(--bg)}
 .menu{display:none}

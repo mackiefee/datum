@@ -2592,6 +2592,9 @@
   position: relative;
   width: 30px;
   height: 30px;
+  padding: 0;
+  line-height: 1;
+  overflow: visible;
   border-radius: 999px;
   display: grid;
   place-items: center;
@@ -2611,8 +2614,8 @@
 
 .kspace-bell-btn .dot {
   position: absolute;
-  top: -1px;
-  right: -1px;
+  top: -3px;
+  right: -3px;
   min-width: 15px;
   height: 15px;
   padding: 0 4px;

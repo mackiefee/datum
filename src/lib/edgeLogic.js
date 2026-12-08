@@ -438,14 +438,15 @@ export function runGovernanceScanLogic(payload) {
 
   for (const r of items) {
     if (r.status === "Archived" || r.status === "Deleted") continue;
+    const isNews = r.type === "news";
     const cat = catMap.get(r.node);
     const reviewDays = r.reviewDays || (cat && cat.reviewDays) || 90;
     const age = daysSince(r.verified || r.upd || today, today);
 
-    if (r.status === "Approved" && age > reviewDays) {
+    if (!isNews && r.status === "Approved" && age > reviewDays) {
       staleItems.push({ id: r.id, title: r.title, owner: r.author, ageDays: age, reviewDays });
     }
-    if (!r.desc || r.desc.trim().length < 10) {
+    if (!isNews && (!r.desc || r.desc.trim().length < 10)) {
       missingSummaryItems.push({ id: r.id, title: r.title, owner: r.author, status: r.status });
     }
     if (r.url && /^https?:\/\//i.test(r.url) && r.url !== "https://drive.google.com") {
@@ -477,7 +478,7 @@ export function runGovernanceScanLogic(payload) {
 
   return {
     scannedAt: new Date().toISOString(),
-    totalActive: items.filter((r) => r.status !== "Archived" && r.status !== "Deleted").length,
+    totalActive: items.filter((r) => r.status !== "Archived" && r.status !== "Deleted" && r.type !== "news").length,
     staleItems,
     missingSummaryItems,
     brokenDependencies,

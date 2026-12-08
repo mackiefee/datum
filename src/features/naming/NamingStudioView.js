@@ -196,6 +196,19 @@ export function NamingStudioView({
   const [sheetTab, setSheetTab] = useState('codes');
   const [refQuery, setRefQuery] = useState('');
 
+  useEffect(() => {
+    if (!sheetOpen) return undefined;
+    const onKey = (e) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setSheetOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [sheetOpen]);
+
   const [localSchemas, setLocalSchemas] = useState(() => {
     const saved = ls.get(STORAGE_SCHEMAS_KEY);
     return Array.isArray(saved) ? saved : [];

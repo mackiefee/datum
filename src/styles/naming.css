@@ -739,8 +739,14 @@
     padding: 10px 12px;
   }
   .nm-bar-inp {
+    flex: 1 0 100%;
     min-width: 100%;
     order: 3;
+    font-size: 12px;
+    overflow-x: auto;
+  }
+  .nm-bar-acts {
+    margin-left: auto;
   }
   .nm-two-col {
     grid-template-columns: 1fr;
@@ -977,16 +983,8 @@
     display: none;
   }
   .nm-quick-row {
-    flex-wrap: nowrap;
-    overflow-x: auto;
-    padding-bottom: 4px;
-    scrollbar-width: none;
-  }
-  .nm-quick-row::-webkit-scrollbar {
-    display: none;
-  }
-  .nm-quick-row > * {
-    flex: none;
+    flex-wrap: wrap;
+    gap: 6px;
   }
   .a3d-compact .a3d-stage-card,
   .a3d-compact .a3d-viewport {

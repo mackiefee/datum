@@ -9,9 +9,14 @@ option{color:inherit;background:var(--surface)}
 .side{box-shadow:inset 0 1px 0 var(--hl),0 0 0 .5px rgba(0,0,0,.12),0 12px 40px rgba(0,0,0,.08)}
 .bar{border-bottom-color:transparent;transition:border-color .25s,box-shadow .25s}.bar.sc{border-bottom-color:var(--line);box-shadow:0 8px 24px rgba(0,0,0,.04)}
 .seg,.tabs{position:relative}.seg>button,.tabs>button{position:relative;z-index:1;transition:background .18s ease,color .18s ease,box-shadow .18s ease}
+.seg>button:not(.on),.tabs>button:not(.on){color:var(--sub)}
+.seg>button:not(.on):hover,.tabs>button:not(.on):hover{color:var(--text)}
 .seg>button.on,.tabs>button.on{background:var(--on);color:var(--text);font-weight:600;box-shadow:0 1px 3px rgba(0,0,0,.14),0 0 0 .5px rgba(0,0,0,.04)}
+:root[data-theme="dark"] .seg>button:not(.on),:root[data-theme="dark"] .tabs>button:not(.on){color:rgba(235,235,245,.74)}
+:root[data-theme="dark"] .seg>button:not(.on):hover,:root[data-theme="dark"] .tabs>button:not(.on):hover{color:#fff}
 :root[data-theme="dark"] .seg>button.on,:root[data-theme="dark"] .tabs>button.on{background:rgba(255,255,255,.16);color:#fff;box-shadow:0 1px 3px rgba(0,0,0,.35)}
-@media (prefers-color-scheme:dark){:root:not([data-theme="light"]) .seg>button.on,:root:not([data-theme="light"]) .tabs>button.on{background:rgba(255,255,255,.16);color:#fff;box-shadow:0 1px 3px rgba(0,0,0,.35)}}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]) .seg>button:not(.on),:root:not([data-theme="light"]) .tabs>button:not(.on){color:rgba(235,235,245,.74)}:root:not([data-theme="light"]) .seg>button:not(.on):hover,:root:not([data-theme="light"]) .tabs>button:not(.on):hover{color:#fff}:root:not([data-theme="light"]) .seg>button.on,:root:not([data-theme="light"]) .tabs>button.on{background:rgba(255,255,255,.16);color:#fff;box-shadow:0 1px 3px rgba(0,0,0,.35)}}
+.bar .asel{color:var(--text)}
 .tile.sm{width:28px;height:28px;border-radius:8px}
 mark{background:color-mix(in srgb,#ffd60a 50%,transparent);color:inherit;border-radius:3px;padding:0 1px}.pi.on mark{background:rgba(255,255,255,.32)}
 .pdl-modal{position:fixed;z-index:82;top:50%;left:50%;transform:translate(-50%,-50%);width:min(620px,calc(100% - 28px));max-height:86vh;overflow:auto;background:var(--surface);border-radius:24px;padding:24px;box-shadow:var(--shadow-lg),0 0 0 1px var(--line);animation:pop .25s cubic-bezier(.2,.9,.25,1.05)}

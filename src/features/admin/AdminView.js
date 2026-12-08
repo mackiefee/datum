@@ -1,5 +1,5 @@
 import { Fragment, html, useEffect, useRef, useState } from '../../lib/react.js';
-import { ROLES, VIS, TODAY, can, normRole } from '../../config/constants.js';
+import { ROLES, VIS, TODAY, can, normRole, isNewsType } from '../../config/constants.js';
 import { buildFlat } from '../../data/spaces.js';
 import { days, relTime } from '../../utils/format.js';
 import { edgeClient } from '../../lib/edgeClient.js';
@@ -90,6 +90,7 @@ export function AdminView(p) {
 
   const inReview = governedItems.filter((r) => r.status === 'Review');
   const staleItems = governedItems.filter((r) => {
+    if (isNewsType(r.type)) return false;
     const cat = flatCats.find((c) => c.id === r.node);
     const cycle = (cat && cat.reviewDays) || 90;
     return r.status === 'Approved' && days(r.verified || r.upd) > cycle;
@@ -100,7 +101,7 @@ export function AdminView(p) {
   res.forEach((r) => (r.tags || []).forEach((t) => (tagCounts[t] = (tagCounts[t] || 0) + 1)));
   const allTags = Object.entries(tagCounts).sort((a, b) => b[1] - a[1]);
 
-  const approvedCount = res.filter((r) => r.status === 'Approved').length;
+  const approvedCount = res.filter((r) => r.status === 'Approved' && !isNewsType(r.type)).length;
   const stalePct = approvedCount ? Math.round((staleItems.length / approvedCount) * 100) : 0;
   const reqDone = req.filter((id) => Boolean(acks[id])).length;
   const reqUsersCount = Object.values(teamAcks || {}).filter(
@@ -112,7 +113,7 @@ export function AdminView(p) {
     setBusyScan(true);
     try {
       const out = await edgeClient.governance({
-        items: res,
+        items: res.filter((r) => !isNewsType(r.type)),
         categories: flatCats,
         today: TODAY,
         requiredIds: req,

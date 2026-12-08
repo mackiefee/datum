@@ -851,20 +851,43 @@ export function Reader(p) {
   const applyAiAction = async (key) => {
     const rg = restoreRange();
     if (!rg) return;
-    const raw = rg.toString();
+    const targetRange = rg.cloneRange();
+    const WORD_CH_RE = /[A-Za-z0-9\u0400-\u04FF_-]/;
+    if (targetRange.startContainer && targetRange.startContainer.nodeType === 3) {
+      const startTxt = targetRange.startContainer.nodeValue || '';
+      let sOff = targetRange.startOffset;
+      if (sOff > 0 && sOff < startTxt.length && WORD_CH_RE.test(startTxt[sOff - 1]) && WORD_CH_RE.test(startTxt[sOff])) {
+        while (sOff > 0 && WORD_CH_RE.test(startTxt[sOff - 1])) sOff--;
+        targetRange.setStart(targetRange.startContainer, sOff);
+      }
+    }
+    if (targetRange.endContainer && targetRange.endContainer.nodeType === 3) {
+      const endTxt = targetRange.endContainer.nodeValue || '';
+      let eOff = targetRange.endOffset;
+      if (eOff > 0 && eOff < endTxt.length && WORD_CH_RE.test(endTxt[eOff - 1]) && WORD_CH_RE.test(endTxt[eOff])) {
+        while (eOff < endTxt.length && WORD_CH_RE.test(endTxt[eOff])) eOff++;
+        targetRange.setEnd(targetRange.endContainer, eOff);
+      }
+    }
+    const raw = targetRange.toString();
     const txt = raw.trim();
     if (!txt) return;
+    const leadWs = (raw.match(/^\s*/) || [''])[0];
+    const trailWs = (raw.match(/\s*$/) || [''])[0];
     setFbPop(null);
     if (key === 'code') {
       const el = document.createElement('code');
       el.textContent = txt;
-      rg.deleteContents();
-      rg.insertNode(el);
+      targetRange.deleteContents();
+      targetRange.insertNode(el);
+      if (trailWs) el.after(document.createTextNode(trailWs));
+      if (leadWs) el.before(document.createTextNode(leadWs));
+      selR.current = null;
+      setFb(null);
       sync();
       p.flash && p.flash('Formatted as inline code');
       return;
     }
-    const targetRange = rg.cloneRange();
     p.flash && p.flash('Rewriting with AI…');
     const res = await edgeClient.ai({
       action: 'rewrite_selection',
@@ -902,8 +925,19 @@ export function Reader(p) {
       }
     }
     if (!root.current || !root.current.contains(targetRange.commonAncestorContainer)) return;
+    const node = document.createTextNode(leadWs + out + trailWs);
     targetRange.deleteContents();
-    targetRange.insertNode(document.createTextNode(out));
+    targetRange.insertNode(node);
+    const sel = getSelection();
+    if (sel) {
+      const after = document.createRange();
+      after.setStartAfter(node);
+      after.collapse(true);
+      sel.removeAllRanges();
+      sel.addRange(after);
+    }
+    selR.current = null;
+    setFb(null);
     sync();
     p.flash && p.flash(res?.llm ? 'AI rewrote selection' : 'Updated selection');
   };
@@ -1976,7 +2010,7 @@ export function Reader(p) {
     window.addEventListener('resize', scheduleScroll, { passive: true });
     const k = (e) => {
       if (e.key === 'Escape') {
-        if (document.querySelector('.insp-dr, .qc-ov, .asel-menu, .pdl-pub')) return;
+        if (document.querySelector('.insp-dr, .qc-ov, .asel-menu, .pdl-pub, .side.open')) return;
         if (fbPop) setFbPop(null);
         else if (figAct) setFigAct(null);
         else if (sl) setSl(null);
