@@ -199,7 +199,10 @@ export function buildClearSessionCookie(req = null) {
 }
 
 export function getSupabaseAdmin() {
-  const url = typeof process !== 'undefined' ? process.env.NEXT_PUBLIC_SUPABASE_URL : '';
+  const url =
+    typeof process !== 'undefined'
+      ? String(process.env.NEXT_PUBLIC_SUPABASE_URL || process.env.SUPABASE_URL || '').trim().replace(/\/+$/, '')
+      : '';
   const serviceKey = typeof process !== 'undefined' ? process.env.SUPABASE_SERVICE_ROLE_KEY : '';
   const anonKey = typeof process !== 'undefined' ? process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY : '';
   if (!url || !serviceKey) return null;
@@ -222,7 +225,11 @@ export function isStrictLocalhostDev(req) {
 }
 
 export async function verifySupabaseOAuthJwt(admin, token) {
-  const supaUrl = (admin && admin.url) || process.env.NEXT_PUBLIC_SUPABASE_URL || '';
+  const supaUrl = String(
+    (admin && admin.url) || process.env.NEXT_PUBLIC_SUPABASE_URL || process.env.SUPABASE_URL || ''
+  )
+    .trim()
+    .replace(/\/+$/, '');
   const supaAnon = (admin && admin.anonKey) || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '';
   if (!supaUrl || !supaAnon || !token || !String(token).startsWith('eyJ')) return null;
   try {
@@ -253,7 +260,11 @@ export async function verifySupabaseOAuthJwt(admin, token) {
 }
 
 export async function exchangeSupabasePkceCode(admin, authCode, codeVerifier) {
-  const supaUrl = (admin && admin.url) || process.env.NEXT_PUBLIC_SUPABASE_URL || '';
+  const supaUrl = String(
+    (admin && admin.url) || process.env.NEXT_PUBLIC_SUPABASE_URL || process.env.SUPABASE_URL || ''
+  )
+    .trim()
+    .replace(/\/+$/, '');
   const supaAnon = (admin && admin.anonKey) || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '';
   if (!supaUrl || !supaAnon || !authCode || !codeVerifier) return null;
   try {

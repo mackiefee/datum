@@ -93,6 +93,7 @@ export function LoginView({ initialError = '', onSignedIn }) {
     mode: 'domain_or_whitelist',
     allowGuestPortal: false,
     isLocalDev: false,
+    oauthUrl: '',
   }));
   const [custom, setCustom] = useState({
     name: '',
@@ -266,14 +267,16 @@ export function LoginView({ initialError = '', onSignedIn }) {
                 setCustomMode(false);
                 return;
               }
-              if (hasSupabaseAuth) {
-                setBusy(true);
-                const out = await startSupabaseGoogleOAuth();
+              setBusy(true);
+              try {
+                const out = await startSupabaseGoogleOAuth(policy.oauthUrl || '');
                 if (out && out.redirected) return;
-                setBusy(false);
-              }
-              setChooser(true);
-              setCustomMode(false);
+              } catch {}
+              setBusy(false);
+              setErr(
+                'Google OAuth is not configured on this deployment (missing NEXT_PUBLIC_SUPABASE_URL). Please check hosting environment variables.'
+              );
+              setErrCode('OAUTH_NOT_CONFIGURED');
             }}
           >
             <span className="gg-ico-badge"><${GoogleMark} /></span>
@@ -413,13 +416,19 @@ export function LoginView({ initialError = '', onSignedIn }) {
                   <small>Tests real server-side allowlist & domain verification</small>
                 </div>
               </button>
-              ${hasSupabaseAuth &&
+              ${(hasSupabaseAuth || Boolean(policy.oauthUrl)) &&
               html`<button
                 type="button"
                 className="gg-acc gg-other"
-                onClick=${() => {
+                onClick=${async () => {
                   setBusy(true);
-                  startSupabaseGoogleOAuth();
+                  try {
+                    const out = await startSupabaseGoogleOAuth(policy.oauthUrl || '');
+                    if (out && out.redirected) return;
+                  } catch {}
+                  setBusy(false);
+                  setErr('Google OAuth is not configured on this deployment (missing NEXT_PUBLIC_SUPABASE_URL).');
+                  setErrCode('OAUTH_NOT_CONFIGURED');
                 }}
               >
                 <div className="av" style=${{ background: 'var(--fill2)', color: 'var(--text)' }}><${GoogleMark} /></div>

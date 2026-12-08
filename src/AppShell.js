@@ -211,11 +211,15 @@ export function AppShell() {
           <button
             type="button"
             className="btn p"
-            onClick=${() => {
+            onClick=${async () => {
               try {
                 window.sessionStorage.setItem('datum-revit-oauth-started', '1');
               } catch {}
-              startSupabaseGoogleOAuth();
+              try {
+                const out = await startSupabaseGoogleOAuth((shellPolicy && shellPolicy.oauthUrl) || '');
+                if (out && out.redirected) return;
+              } catch {}
+              setLoginError('Google OAuth is not configured on this deployment (missing NEXT_PUBLIC_SUPABASE_URL).');
             }}
           >
             Continue with Google

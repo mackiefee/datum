@@ -110,11 +110,17 @@ async function finishOAuthSignIn({ admin, profile, policy, source, req }) {
 export async function GET(req) {
   const admin = getSupabaseAdmin();
   const policy = await fetchServerAccessPolicy(admin, { force: true });
+  const oauthUrl = String(
+    (admin && admin.url) || process.env.NEXT_PUBLIC_SUPABASE_URL || process.env.SUPABASE_URL || ''
+  )
+    .trim()
+    .replace(/\/+$/, '');
   return jsonResp({
     ok: true,
     policy: {
       ...toPublicLoginPolicy(policy),
       isLocalDev: isStrictLocalhostDev(req),
+      oauthUrl,
     },
   });
 }

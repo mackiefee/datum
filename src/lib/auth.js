@@ -50,7 +50,7 @@ const SENSITIVE_STORAGE_PREFIXES = [
   'datum_mob_chats_v1',
 ];
 
-export const hasSupabaseAuth = Boolean(SUPABASE_URL && SUPABASE_ANON);
+export const hasSupabaseAuth = Boolean(SUPABASE_URL);
 export const defaultAllowedDomains = [...DEFAULT_ACCESS_POLICY.allowedDomains];
 
 export function makeGooglePhotoFallback(name = 'User', color = '#0a84ff') {
@@ -171,8 +171,18 @@ export function consumePostAuthReturnUrl() {
   return '';
 }
 
-export async function startSupabaseGoogleOAuth() {
-  if (!hasSupabaseAuth || typeof window === 'undefined') {
+export async function startSupabaseGoogleOAuth(overrideSupabaseUrl = '') {
+  if (typeof window === 'undefined') {
+    return { redirected: false, reason: 'not_configured' };
+  }
+  let targetUrl = String(overrideSupabaseUrl || SUPABASE_URL || '').trim().replace(/\/+$/, '');
+  if (!targetUrl) {
+    try {
+      const p = await fetchPublicLoginPolicy();
+      targetUrl = String(p?.oauthUrl || '').trim().replace(/\/+$/, '');
+    } catch {}
+  }
+  if (!targetUrl || !/^https?:\/\//i.test(targetUrl)) {
     return { redirected: false, reason: 'not_configured' };
   }
   try {
@@ -197,14 +207,16 @@ export async function startSupabaseGoogleOAuth() {
   } catch {}
 
   let challengeParam = '';
-  if (crypto?.subtle?.digest) {
-    const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier));
-    const challenge = toBase64UrlClient(new Uint8Array(hash));
-    challengeParam = `&code_challenge=${encodeURIComponent(challenge)}&code_challenge_method=s256`;
-  }
+  try {
+    if (crypto?.subtle?.digest) {
+      const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier));
+      const challenge = toBase64UrlClient(new Uint8Array(hash));
+      challengeParam = `&code_challenge=${encodeURIComponent(challenge)}&code_challenge_method=s256`;
+    }
+  } catch {}
 
   const redirectTo = encodeURIComponent(window.location.origin + window.location.pathname);
-  const url = `${SUPABASE_URL}/auth/v1/authorize?provider=google&redirect_to=${redirectTo}${challengeParam}&access_type=offline&prompt=select_account`;
+  const url = `${targetUrl}/auth/v1/authorize?provider=google&redirect_to=${redirectTo}${challengeParam}&access_type=offline&prompt=select_account`;
   window.location.assign(url);
   return { redirected: true };
 }
@@ -513,7 +525,7 @@ export async function signOutAuth({ markLocalSignOut = true } = {}) {
       body: JSON.stringify({ action: 'logout' }),
     });
   } catch {}
-  if (hasSupabaseAuth && supaTok) {
+  if (SUPABASE_URL && SUPABASE_ANON && supaTok) {
     try {
       await fetch(`${SUPABASE_URL}/auth/v1/logout`, {
         method: 'POST',
