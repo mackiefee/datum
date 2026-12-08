@@ -1,5 +1,5 @@
 import { runGovernanceScanLogic } from '../../../../lib/edgeLogic.js';
-import { authenticateEdgeRequest, getSupabaseAdmin } from '../../../../lib/edgeAuth.js';
+import { authenticateEdgeRequest, getSupabaseAdmin, isEditorOrAbove, safeServerError } from '../../../../lib/edgeAuth.js';
 
 export const runtime = 'edge';
 
@@ -12,6 +12,12 @@ export async function POST(req) {
         { status: auth.status, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } }
       );
     }
+    if (!isEditorOrAbove(auth.caller.role)) {
+      return new Response(JSON.stringify({ error: 'Editors or Admins required to run governance scan' }), {
+        status: 403,
+        headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
+      });
+    }
     const body = await req.json();
     const result = runGovernanceScanLogic(body);
     return new Response(JSON.stringify(result), {
@@ -19,9 +25,6 @@ export async function POST(req) {
       headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
     });
   } catch (err) {
-    return new Response(JSON.stringify({ error: String(err) }), {
-      status: 400,
-      headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
-    });
+    return safeServerError(err, 'edge/governance', 400);
   }
 }

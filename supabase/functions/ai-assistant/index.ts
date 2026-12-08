@@ -1,10 +1,26 @@
 // Planit Data Library — Supabase Edge Function: AI Assistant
 // Enforces pre-retrieval permission & Approved-only filtering, grounded citations, and staleness warnings.
 
-const corsHeaders = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
-};
+const DEFAULT_ALLOWED_ORIGINS = [
+  "https://datum.planit.studio",
+  "http://localhost:3000",
+  "http://127.0.0.1:3000",
+];
+
+function getCorsHeaders(req: Request): Record<string, string> {
+  const configured = (Deno.env.get("ALLOWED_ORIGINS") || "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const allowlist = configured.length ? configured : DEFAULT_ALLOWED_ORIGINS;
+  const origin = req.headers.get("origin") || "";
+  const allowedOrigin = allowlist.includes(origin) ? origin : allowlist[0];
+  return {
+    "Access-Control-Allow-Origin": allowedOrigin,
+    "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+    "Vary": "Origin",
+  };
+}
 
 interface CatalogItem {
   id: number;
@@ -46,8 +62,17 @@ function canUserView(item: CatalogItem, userRole: string, userName: string, allo
 }
 
 Deno.serve(async (req: Request) => {
+  const corsHeaders = getCorsHeaders(req);
   if (req.method === "OPTIONS") {
     return new Response("ok", { headers: corsHeaders });
+  }
+
+  const authHeader = req.headers.get("authorization") || "";
+  if (!/^Bearer\s+\S{10,}$/i.test(authHeader)) {
+    return new Response(JSON.stringify({ error: "Missing or invalid authorization token" }), {
+      status: 401,
+      headers: { ...corsHeaders, "Content-Type": "application/json" },
+    });
   }
 
   try {
@@ -161,7 +186,8 @@ Deno.serve(async (req: Request) => {
       { headers: { ...corsHeaders, "Content-Type": "application/json" } }
     );
   } catch (err) {
-    return new Response(JSON.stringify({ error: String(err) }), {
+    console.error("[ai-assistant] error:", err);
+    return new Response(JSON.stringify({ error: "Request processing failed" }), {
       status: 400,
       headers: { ...corsHeaders, "Content-Type": "application/json" },
     });

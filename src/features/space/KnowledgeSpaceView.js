@@ -1,21 +1,32 @@
+import dynamic from 'next/dynamic';
 import { html, Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from '../../lib/react.js';
 import { DC, DISC, TY, can, isResType } from '../../config/constants.js';
 import { byId } from '../../data/spaces.js';
 import { fmt } from '../../utils/format.js';
 import { scoreDocument, tokenizeUnique, detectSearchIntent } from '../../utils/search.js';
 import { plain, md } from '../../utils/markdown.js';
+import { safeUrl, sanitizeHtml } from '../../utils/sanitize.js';
 import { Ic } from '../../components/Icon.js';
 import { Pill, VisPill } from '../../components/Badge.js';
 import { ChatMessages } from '../../components/ChatMessages.js';
 import { ActionMenuButton, Select } from '../../components/Select.js';
 import { isDoneStatus, DEFAULT_PLANNER_STATUSES } from '../../utils/planner.js';
-import { SecondBrainView, ResourceShareModal, ScriptLinkRow } from '../brain/SecondBrainView.js';
-import { NewsfeedView } from '../feed/NewsfeedView.js';
+import { ScriptLinkRow, ResourceShareModal } from '../brain/ScriptLinkRow.js';
 import {
   clamp,
   wrapDeg,
   computeSpaceLayout,
 } from './spatialLayouts.js';
+
+const viewLoading = () => html`<div className="datum-lazy-loading" aria-busy="true">Loading…</div>`;
+const SecondBrainView = dynamic(
+  () => import('../brain/SecondBrainView.js').then((m) => m.SecondBrainView),
+  { ssr: false, loading: viewLoading }
+);
+const NewsfeedView = dynamic(
+  () => import('../feed/NewsfeedView.js').then((m) => m.NewsfeedView),
+  { ssr: false, loading: viewLoading }
+);
 
 const AI_PROMPTS = [
   { label: 'Model naming', query: 'How should model files be named?' },
@@ -299,7 +310,7 @@ export function KnowledgeSpaceView({
         brainKind: 'note',
         rawItem: n,
         title: n.title || 'Private Note',
-        desc: plain(n.body || '').slice(0, 140) || 'Private note in Second Brain',
+        desc: plain(n.body || '').slice(0, 140) || 'Private note',
         disc: 'Interior',
         type: 'doc',
         status: n.isPinned ? 'Pinned' : 'Private',
@@ -764,7 +775,7 @@ export function KnowledgeSpaceView({
   const runAi = async (question) => {
     const t = String(question || '').trim();
     if (!t) return;
-    if (/^\/(?:todo|task|таск|задача|note|нотатка)\s+/i.test(t) && onQuickCommand && onQuickCommand(t)) {
+    if (/^\/(?:todo|task|note|script|scripts|link|res)\s+/i.test(t) && onQuickCommand && onQuickCommand(t)) {
       setSpaceQuery('');
       setDebouncedQuery('');
       setSearchIsolateMode('auto');
@@ -1834,16 +1845,17 @@ export function KnowledgeSpaceView({
       : [];
 
     const actions = [
-      ...(can.createDraft(role) ? [['Create article or resource', 'plus', 'new']] : []),
-      ...(!isGuest && onOpenTasks ? [[`My Tasks & Second Brain${openTasksCount > 0 ? ` (${openTasksCount})` : ''}`, 'check', 'tasks']] : []),
+      ...(can.createDraft(role) ? [['New Document', 'plus', 'new']] : []),
+      ...(!isGuest && onOpenTasks ? [[`Tasks & Notes${openTasksCount > 0 ? ` (${openTasksCount})` : ''}`, 'check', 'tasks']] : []),
       ...(!isGuest && onOpenQuickCapture ? [['New Personal Task (Alt+N)', 'plus', 'quick-task']] : []),
       ...(!isGuest && onOpenQuickCapture ? [['New Private Note', 'note', 'quick-note']] : []),
       ...(!isGuest && onOpenQuickCapture ? [['Save Script or Link', 'code', 'quick-resource']] : []),
       ...(onImportDocx ? [['Import .docx document', 'doc', 'import-docx']] : []),
-      ['3D Space Carousel', 'globe', 'view-mode', 'space'],
-      ['Newsfeed (Stories & Pulse)', 'feed', 'view-mode', 'feed'],
-      ['Scripts & Links Hub', 'code', 'view-mode', 'scripts'],
-      ['Naming Studio (13-Slot Builder)', 'sliders', 'view', 'naming'],
+      ['Knowledge Space (3D)', 'globe', 'view-mode', 'space'],
+      ['Newsfeed', 'feed', 'view-mode', 'feed'],
+      ['Scripts & Links', 'code', 'view-mode', 'scripts'],
+      ['Naming Studio', 'sliders', 'view', 'naming'],
+      ['3D Wall Assemblies & Details', 'layers', 'view', 'type'],
       ...(can.admin(role) ? [['Administration & Governance', 'shield', 'view', 'admin']] : []),
       ['Change theme', 'spark', 'theme'],
     ].filter((a) => !qLow || a[0].toLowerCase().includes(qLow));
@@ -1901,36 +1913,36 @@ export function KnowledgeSpaceView({
       })),
       ...(qLow
         ? [
-            ...(/^\/(?:script|scripts|скрипт|link|res|лінк|посилання|ресурс)$/i.test(qTrim) && !isGuest && onOpenBrainSheet
+            ...(/^\/(?:script|scripts|link|res)$/i.test(qTrim) && !isGuest && onOpenBrainSheet
               ? [
                   {
-                    t: /^\/(?:script|scripts|скрипт)$/i.test(qTrim)
+                    t: /^\/(?:script|scripts)$/i.test(qTrim)
                       ? 'Save New Script (Dynamo / pyRevit / Python)'
                       : 'Save New Link or Tool',
                     d: 'Open Quick Capture sheet for Scripts & Links',
-                    n: /^\/(?:script|scripts|скрипт)$/i.test(qTrim) ? 'code' : 'link',
+                    n: /^\/(?:script|scripts)$/i.test(qTrim) ? 'code' : 'link',
                     c: '#30d158',
                     run: () => {
                       onSetCmdOpen && onSetCmdOpen(false);
                       onOpenBrainSheet({
                         mode: 'resource',
-                        resKind: /^\/(?:script|scripts|скрипт)$/i.test(qTrim) ? 'script' : 'link',
+                        resKind: /^\/(?:script|scripts)$/i.test(qTrim) ? 'script' : 'link',
                         resScope: effectiveLayer === 'team' ? 'team' : 'mine',
                       });
                     },
                   },
                 ]
               : []),
-            ...(/^\/(?:todo|task|таск|задача|note|нотатка|script|scripts|link|res|скрипт|лінк|посилання|ресурс)\s+/i.test(qTrim)
+            ...(/^\/(?:todo|task|note|script|scripts|link|res)\s+/i.test(qTrim)
               ? [
                   {
-                    t: /^\/(?:note|нотатка)/i.test(qTrim)
+                    t: /^\/note/i.test(qTrim)
                       ? `Save Private Note: “${qTrim.replace(/^\/\S+\s+/, '')}”`
-                      : /^\/(?:script|scripts|link|res|скрипт|лінк|посилання|ресурс)/i.test(qTrim)
+                      : /^\/(?:script|scripts|link|res)/i.test(qTrim)
                       ? `Save Script / Link: “${qTrim.replace(/^\/\S+\s+/, '')}”`
                       : `Add Personal Task: “${qTrim.replace(/^\/\S+\s+/, '')}”`,
-                    d: 'Instant capture → Supabase',
-                    n: /^\/(?:script|scripts|link|res|скрипт|лінк|посилання|ресурс)/i.test(qTrim) ? 'code' : 'check',
+                    d: 'Quick save',
+                    n: /^\/(?:script|scripts|link|res)/i.test(qTrim) ? 'code' : 'check',
                     c: '#30d158',
                     run: () => {
                       onSetCmdOpen && onSetCmdOpen(false);
@@ -1943,7 +1955,7 @@ export function KnowledgeSpaceView({
               t: `Ask Datum AI: “${qTrim}”`,
               d: 'Permission-filtered synthesis & spotlight',
               n: 'spark',
-              c: '#bf5af2',
+              c: '#0a84ff',
               run: () => {
                 onSetCmdOpen && onSetCmdOpen(false);
                 runAi(qTrim);
@@ -2158,7 +2170,7 @@ export function KnowledgeSpaceView({
                   </span>
                   <i
                     className=${'pl-sync-dot' + (brainSyncState === 'saving' ? ' busy' : brainSyncState === 'error' ? ' err' : '')}
-                    title=${brainSyncState === 'saving' ? 'Syncing…' : brainSyncState === 'error' ? 'Local cache' : 'Synced to Supabase'}
+                    title=${brainSyncState === 'saving' ? 'Syncing…' : brainSyncState === 'error' ? 'Local cache' : 'Synced'}
                   />
                 </div>
               </div>
@@ -2589,11 +2601,11 @@ export function KnowledgeSpaceView({
                           </span>`;
                         })()}
                       </${Fragment}>`}
-                  ${r.url && isResType(r.type)
+                  ${r.url && safeUrl(r.url, { allowMailto: false }) && isResType(r.type)
                     ? html`<a
                         className="mn kspace-open-link"
                         style=${{ marginLeft: 'auto' }}
-                        href=${r.url}
+                        href=${safeUrl(r.url, { allowMailto: false })}
                         target="_blank"
                         rel="noopener noreferrer"
                         onPointerDown=${(e) => e.stopPropagation()}
@@ -3600,7 +3612,7 @@ export function KnowledgeSpaceView({
                   title="Open Tasks & Notes inside Space (Alt+N to quick add)"
                 >
                   <${Ic} n="check" s=${12} />
-                  <span>${todayTaskCount > 0 ? `Today (${todayTaskCount})` : openTasksCount > 0 ? `Tasks (${openTasksCount})` : 'Tasks'}</span>
+                  <span>${todayTaskCount > 0 ? `Tasks (${todayTaskCount} today)` : openTasksCount > 0 ? `Tasks (${openTasksCount})` : 'Tasks'}</span>
                 </button>`}
                 <button
                   type="button"
@@ -3790,13 +3802,13 @@ export function KnowledgeSpaceView({
                 onRead(Number(lk.dataset.wikiId));
               }
             }}
-            dangerouslySetInnerHTML=${{ __html: md(drawerBrainObj.item.body || '', {}, []).h || '<p><i>Empty note</i></p>' }}
+            dangerouslySetInnerHTML=${{ __html: sanitizeHtml(md(drawerBrainObj.item.body || '', {}, []).h) || '<p><i>Empty note</i></p>' }}
           />`}
 
           ${drawerBrainObj.kind === 'resource' &&
           html`<${Fragment}>
-            ${drawerBrainObj.item.url &&
-            html`<a className="pl-res-url" href=${drawerBrainObj.item.url} target="_blank" rel="noopener noreferrer">
+            ${drawerBrainObj.item.url && safeUrl(drawerBrainObj.item.url, { allowMailto: false }) &&
+            html`<a className="pl-res-url" href=${safeUrl(drawerBrainObj.item.url, { allowMailto: false })} target="_blank" rel="noopener noreferrer">
               <${Ic} n="openx" s=${13} />
               <span>${drawerBrainObj.item.url}</span>
             </a>`}

@@ -207,11 +207,11 @@
   background: color-mix(in srgb, var(--blue) 14%, transparent);
 }
 .cd-tag.off {
-  color: #ff453a;
+  color: var(--red, #ff453a);
   background: color-mix(in srgb, #ff453a 13%, transparent);
 }
 .cd-tag.warn {
-  color: #ff9f0a;
+  color: var(--amber);
   background: color-mix(in srgb, #ff9f0a 14%, transparent);
 }
 
@@ -371,7 +371,7 @@
   border-top: 1px solid var(--line);
   padding: 8px 12px;
 }
-.cd-team-foot .asel {
+.cd-team-foot .asel:not(:focus-visible):not(.open) {
   height: 32px;
   min-height: 0;
   background: transparent;
@@ -446,7 +446,7 @@
   color: var(--sub);
 }
 .cd-table .ok {
-  color: #30d158;
+  color: var(--green);
   display: inline-grid;
   place-items: center;
 }
@@ -456,7 +456,6 @@
 }
 
 /* Responsive visibility helpers */
-.cd-desk-only { display: inline-flex; }
 .cd-mob-only { display: none !important; }
 
 /* Sheet confirm danger warning box */
@@ -479,7 +478,6 @@
     padding: 0 0 80px;
     gap: 10px;
   }
-  .cd-desk-only { display: none !important; }
   .cd-mob-only { display: inline-grid !important; }
   .cd-head { flex-wrap: nowrap; gap: 6px; }
   .cd-head-l { flex: 1; min-width: 0; }
@@ -528,11 +526,11 @@
   place-items: center;
   flex: none;
   background: color-mix(in srgb, #ff9f0a 15%, transparent);
-  color: #ff9f0a;
+  color: var(--amber);
 }
 .aw-shield.on {
   background: color-mix(in srgb, #30d158 16%, transparent);
-  color: #30d158;
+  color: var(--green);
 }
 .aw-banner-title {
   display: flex;
@@ -559,11 +557,11 @@
 }
 .aw-status-pill.on {
   background: color-mix(in srgb, #30d158 16%, transparent);
-  color: #30d158;
+  color: var(--green);
 }
 .aw-status-pill.warn {
   background: color-mix(in srgb, #ff453a 15%, transparent);
-  color: #ff453a;
+  color: var(--red, #ff453a);
 }
 .aw-banner-r {
   display: flex;
@@ -737,8 +735,8 @@
   justify-content: space-between;
   gap: 8px;
 }
-.aw-sim-res.ok .aw-sim-head b { color: #30d158; }
-.aw-sim-res.deny .aw-sim-head b { color: #ff453a; }
+.aw-sim-res.ok .aw-sim-head b { color: var(--green); }
+.aw-sim-res.deny .aw-sim-head b { color: var(--red, #ff453a); }
 .aw-sim-head code {
   font-size: 11px;
   padding: 1px 7px;
@@ -757,9 +755,30 @@
     grid-template-columns: minmax(0, 1fr);
     padding: 10px 12px 12px;
   }
+  .cd-head {
+    flex-wrap: wrap;
+  }
   .cd-head-l .seg {
     overflow-x: auto;
     scrollbar-width: none;
+  }
+  .cd-subbar {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .cd-row {
+    flex-wrap: wrap;
+  }
+  .cd-row-end {
+    margin-left: auto;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+  .aw-add-row {
+    flex-wrap: wrap;
+  }
+  .aw-banner-l {
+    min-width: 0;
   }
   .aw-banner-top {
     flex-direction: column;

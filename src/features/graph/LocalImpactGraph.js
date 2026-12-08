@@ -2,17 +2,26 @@ import { html, useEffect, useMemo, useState } from '../../lib/react.js';
 import { DC, ST, TY } from '../../config/constants.js';
 import { Ic } from '../../components/Icon.js';
 
+function parseLinkEntry(l) {
+  if (Array.isArray(l)) return { toId: l[0], kind: l[1] || 'soft' };
+  if (l && typeof l === 'object') return { toId: l.to ?? l.id, kind: l.kind || 'soft' };
+  return { toId: l, kind: 'soft' };
+}
+
 function getNeighbors(doc, res) {
   const map = new Map(res.map((r) => [r.id, r]));
   const upstream = (doc.links || [])
-    .map(([toId, kind]) => ({ item: map.get(toId), kind: kind || 'soft' }))
+    .map((l) => {
+      const { toId, kind } = parseLinkEntry(l);
+      return { item: map.get(toId), kind };
+    })
     .filter((x) => x.item && x.item.id !== doc.id);
 
   const downstream = res
-    .filter((r) => r.id !== doc.id && (r.links || []).some(([toId]) => toId === doc.id))
+    .filter((r) => r.id !== doc.id && (r.links || []).some((l) => parseLinkEntry(l).toId === doc.id))
     .map((r) => {
-      const link = (r.links || []).find(([toId]) => toId === doc.id);
-      return { item: r, kind: (link && link[1]) || 'soft' };
+      const link = (r.links || []).find((l) => parseLinkEntry(l).toId === doc.id);
+      return { item: r, kind: (link && parseLinkEntry(link).kind) || 'soft' };
     });
 
   const seenIds = new Set([
@@ -124,8 +133,8 @@ export function LocalImpactGraph({ item, revitCtx, relatedDocs = [], res = [], c
       for (const r of res) {
         if (seenDown.has(r.id)) continue;
         const hitsUp =
-          (r.links || []).some(([toId]) => upIds.has(toId)) ||
-          upstream.some((u) => (u.item.links || []).some(([toId]) => toId === r.id));
+          (r.links || []).some((l) => upIds.has(parseLinkEntry(l).toId)) ||
+          upstream.some((u) => (u.item.links || []).some((l) => parseLinkEntry(l).toId === r.id));
         if (hitsUp) {
           seenDown.add(r.id);
           downstream.push({ item: r, kind: 'soft' });

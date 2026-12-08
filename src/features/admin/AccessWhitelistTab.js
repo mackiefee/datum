@@ -14,7 +14,7 @@ import { Ic } from '../../components/Icon.js';
 import { Avatar } from '../../components/Badge.js';
 import { ROLE_COL } from '../../components/UserDirectoryModals.js';
 
-const SUPABASE_RLS_SQL_PATCH = `-- Datum Ultra: Zero-Trust Supabase Trigger & RLS Patch (0010_access_policy_rls.sql)
+const SUPABASE_RLS_SQL_PATCH = `-- Datum: Zero-Trust Access Policy & RLS Patch (0010_access_policy_rls.sql)
 DELETE FROM public.allowed_domains WHERE lower(domain) = 'gmail.com';
 CREATE OR REPLACE FUNCTION public.can_read_public_portal() RETURNS BOOLEAN AS $$
   SELECT COALESCE((SELECT (data->>'allowGuestPortal')::boolean FROM public.shared_workspace_meta WHERE key = 'access_policy' LIMIT 1), false);
@@ -178,7 +178,7 @@ export function AccessWhitelistTab({
     if (!isSuperAdmin) return;
     const clean = normalizeDomain(domainInput);
     if (!clean) {
-      flash && flash('Enter a valid domain (e.g. planit-inc.com)');
+      flash && flash('Enter a valid domain (e.g. company.com)');
       return;
     }
     if (draft.allowedDomains.includes(clean)) {
@@ -316,7 +316,7 @@ export function AccessWhitelistTab({
               ${!isSuperAdmin && html`<span className="cd-tag">Read-only (SuperAdmin only)</span>`}
             </div>
             <p className="aw-banner-sub">
-              Controls Google OAuth sign-in, workspace API routes (/api/workspace, /api/users, /api/brain, Edge AI), and Revit add-in access.
+              Controls Google sign-in, workspace access, AI assistant, and Revit add-in permissions.
               ${normalizedServer.updatedAt
                 ? ` Last saved ${String(normalizedServer.updatedAt).slice(0, 10)}${normalizedServer.updatedBy ? ` by ${normalizedServer.updatedBy}` : ''}.`
                 : ''}
@@ -375,7 +375,7 @@ export function AccessWhitelistTab({
         <small>Whitelisted Emails</small>
       </div>
       <div className="cd-kpi">
-        <b style=${{ color: directoryCoverage.allowedCount === directoryCoverage.total ? '#30d158' : '#ff9f0a' }}>
+        <b style=${{ color: directoryCoverage.allowedCount === directoryCoverage.total ? 'var(--green)' : 'var(--amber)' }}>
           ${directoryCoverage.allowedCount}/${directoryCoverage.total}
         </b>
         <small>Directory Permitted</small>
@@ -420,7 +420,7 @@ export function AccessWhitelistTab({
           <input
             type="text"
             className="inp"
-            placeholder="Add domain (e.g. planit-inc.com)"
+            placeholder="Add domain (e.g. company.com)"
             value=${domainInput}
             onChange=${(e) => setDomainInput(e.target.value)}
             onKeyDown=${(e) => {
@@ -491,7 +491,7 @@ export function AccessWhitelistTab({
         />
         <${RULE_SWITCH}
           label="Allow Revit Plugin API Access"
-          desc="Enables /api/revit/auth and /api/revit/lookup for authorized whitelist users."
+          desc="Enables Revit plugin sign-in and lookup for authorized users."
           checked=${draft.allowRevitPlugin}
           disabled=${!isSuperAdmin}
           onToggle=${(val) => setDraft((prev) => ({ ...prev, allowRevitPlugin: val }))}
@@ -615,7 +615,7 @@ export function AccessWhitelistTab({
                     <span className="cd-row-name">${em}</span>
                     <span className="cd-tag off">Blocked (403)</span>
                   </div>
-                  <div className="cd-row-s">Denied across Google OAuth, Workspace API, Second Brain & Revit</div>
+                  <div className="cd-row-s">Denied across Google sign-in, Workspace API, Tasks & Notes & Revit</div>
                 </div>
                 ${isSuperAdmin &&
                 html`<div className="cd-row-end">
@@ -657,8 +657,8 @@ export function AccessWhitelistTab({
         </div>
         <div className="pl-chips-row">
           ${[
-            ['maf@planit-inc.com', false, 'maf@planit-inc.com'],
-            ['newuser@planit.studio', false, 'newuser@planit.studio'],
+            ['member@company.com', false, 'member@company.com'],
+            ['newuser@company.com', false, 'newuser@company.com'],
             ['outsider@gmail.com', false, 'outsider@gmail.com'],
             ['', true, 'External Guest / Anonymous'],
           ].map(
@@ -685,7 +685,7 @@ export function AccessWhitelistTab({
           <span>${liveSimPreview.reason}</span>
           ${serverSim &&
           html`<small>
-            Live Server Verdict: <b>${serverSim.verdict.allowed ? 'ALLOWED' : 'BLOCKED'}</b> (${serverSim.verdict.code}) · In Supabase Directory: ${serverSim.inDirectory ? `Yes (${serverSim.directoryStatus})` : 'No'}
+            Live Server Verdict: <b>${serverSim.verdict.allowed ? 'ALLOWED' : 'BLOCKED'}</b> (${serverSim.verdict.code}) · In Directory: ${serverSim.inDirectory ? `Yes (${serverSim.directoryStatus})` : 'No'}
           </small>`}
         </div>`}
       </div>
@@ -721,14 +721,14 @@ export function AccessWhitelistTab({
 
     <section className="cd-card">
       <div className="cd-card-h">
-        <b>Database Trigger & RLS Hardening</b>
-        <small>supabase/migrations/0010_access_policy_rls.sql</small>
+        <b>Database Access Hardening</b>
+        <small>Security Policy Enforcement</small>
       </div>
       <div className="cd-row is-inset-0 aw-rule-row">
         <div className="cd-row-tx">
-          <span className="cd-row-name">Edge Zero-Trust & Direct PostgREST Protection</span>
+          <span className="cd-row-name">Server-Side Policy & Database Protection</span>
           <div className="cd-row-s" style=${{ whiteSpace: 'normal' }}>
-            All Next.js API routes enforce this whitelist live via Supabase Service Role. Apply migration 0010 in Supabase Dashboard SQL Editor to also block direct OAuth auto-provisioning and anonymous PostgREST public reads.
+            All workspace endpoints enforce this whitelist server-side. Apply migration 0010 in the SQL Editor to enforce database-level access rules for direct sign-in and anonymous reads.
           </div>
         </div>
         <div className="cd-row-end">
@@ -738,13 +738,13 @@ export function AccessWhitelistTab({
             onClick=${() => {
               if (typeof navigator !== 'undefined' && navigator.clipboard && navigator.clipboard.writeText) {
                 navigator.clipboard.writeText(SUPABASE_RLS_SQL_PATCH).then(
-                  () => flash && flash('Copied Supabase RLS SQL patch reference'),
+                  () => flash && flash('Copied RLS SQL patch reference'),
                   () => flash && flash('Clipboard copy failed')
                 );
               }
             }}
           >
-            Copy Supabase RLS SQL Patch
+            Copy SQL Patch
           </button>
         </div>
       </div>

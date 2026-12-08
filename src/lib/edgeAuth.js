@@ -2,6 +2,7 @@ import {
   DEFAULT_ACCESS_POLICY,
   evaluateAccessPolicy,
   normalizeAccessPolicy,
+  normalizeDomain,
   normalizeEmail,
   toPublicLoginPolicy,
 } from './accessPolicy.js';
@@ -13,7 +14,8 @@ export {
   toPublicLoginPolicy,
 };
 
-const DEV_FALLBACK_SECRET = 'planit-edge-dev-hmac-secret-rotate-in-production-2026';
+export const SESSION_COOKIE = 'datum_session';
+
 const enc = new TextEncoder();
 
 export const DB_TO_APP_ROLE = {
@@ -50,14 +52,37 @@ export function isEditorOrAbove(dbRole) {
   return dbRole === 'super_admin' || dbRole === 'admin' || dbRole === 'editor';
 }
 
-function getHmacSecret() {
-  const configured = typeof process !== 'undefined' && process.env ? process.env.AUTH_SECRET : '';
-  if (configured) return configured;
-  if (typeof process !== 'undefined' && process.env?.NODE_ENV === 'production') {
-    // Require AUTH_SECRET in production when possible, keeping non-empty fallback only to prevent runtime crash if unset in preview
-    return DEV_FALLBACK_SECRET;
+export function safeServerError(err, label = 'api', status = 500) {
+  try {
+    console.error(`[datum-api] ${label}:`, err);
+  } catch {}
+  const msg = status >= 500 ? 'Internal server error' : 'Invalid request';
+  return new Response(JSON.stringify({ ok: false, error: msg }), {
+    status,
+    headers: {
+      'Content-Type': 'application/json',
+      'Cache-Control': 'no-store',
+    },
+  });
+}
+
+function getRuntimeDevSecret() {
+  if (!globalThis.__datumDevHmacSecret) {
+    const bytes = new Uint8Array(32);
+    crypto.getRandomValues(bytes);
+    globalThis.__datumDevHmacSecret = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
   }
-  return DEV_FALLBACK_SECRET;
+  return globalThis.__datumDevHmacSecret;
+}
+
+export function getHmacSecret() {
+  const configured = typeof process !== 'undefined' && process.env ? String(process.env.AUTH_SECRET || '').trim() : '';
+  const isProd = typeof process !== 'undefined' && process.env?.NODE_ENV === 'production';
+  if (configured.length >= 32) return configured;
+  if (isProd) {
+    throw new Error('AUTH_SECRET environment variable must be configured (>= 32 characters) in production');
+  }
+  return configured || getRuntimeDevSecret();
 }
 
 function toBase64Url(bytes) {
@@ -94,33 +119,45 @@ export async function signHmacJwt(payload) {
   return `${data}.${toBase64Url(sig)}`;
 }
 
-export async function verifyHmacJwt(token, { ignoreExp = false } = {}) {
+export async function verifyHmacJwt(token) {
   const parts = String(token || '').split('.');
   if (parts.length !== 3) return { valid: false, reason: 'Malformed token' };
   const [header, body, sig] = parts;
   try {
+    const hdr = JSON.parse(new TextDecoder().decode(fromBase64Url(header)));
+    if (!hdr || hdr.alg !== 'HS256') {
+      return { valid: false, reason: 'Invalid session token' };
+    }
     const key = await importHmacKey();
     const ok = await crypto.subtle.verify('HMAC', key, fromBase64Url(sig), enc.encode(`${header}.${body}`));
-    if (!ok) return { valid: false, reason: 'Invalid HMAC signature' };
+    if (!ok) return { valid: false, reason: 'Invalid session token' };
     const claims = JSON.parse(new TextDecoder().decode(fromBase64Url(body)));
     const expired = Boolean(claims.exp && Date.now() > claims.exp);
-    if (expired && !ignoreExp) return { valid: false, expired: true, claims, reason: 'Session expired' };
-    return { valid: true, expired, claims };
-  } catch (e) {
+    if (expired) return { valid: false, expired: true, claims, reason: 'Session expired' };
+    return { valid: true, expired: false, claims };
+  } catch {
     return { valid: false, reason: 'Invalid token' };
   }
 }
 
-export function getSupabaseAdmin() {
-  const url = typeof process !== 'undefined' ? process.env.NEXT_PUBLIC_SUPABASE_URL : '';
-  const serviceKey = typeof process !== 'undefined' ? process.env.SUPABASE_SERVICE_ROLE_KEY : '';
-  const anonKey = typeof process !== 'undefined' ? process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY : '';
-  if (!url || !serviceKey) return null;
-  const headers = { 'Content-Type': 'application/json', apikey: serviceKey };
-  if (serviceKey.startsWith('eyJ')) {
-    headers.Authorization = `Bearer ${serviceKey}`;
+export function parseCookie(req, name = SESSION_COOKIE) {
+  const cookieHdr = String(req?.headers?.get('cookie') || '');
+  if (!cookieHdr) return '';
+  const pairs = cookieHdr.split(';');
+  for (let i = 0; i < pairs.length; i++) {
+    const idx = pairs[i].indexOf('=');
+    if (idx === -1) continue;
+    const k = pairs[i].slice(0, idx).trim();
+    if (k === name) {
+      const v = pairs[i].slice(idx + 1).trim();
+      try {
+        return decodeURIComponent(v);
+      } catch {
+        return v;
+      }
+    }
   }
-  return { url, headers, serviceKey, anonKey: anonKey || serviceKey };
+  return '';
 }
 
 function isLocalHostnameHeader(h) {
@@ -135,11 +172,44 @@ function isLocalHostnameHeader(h) {
   );
 }
 
-/**
- * Strict localhost development check:
- * - Only active when NODE_ENV === 'development'
- * - Rejects requests where Host is non-local even if X-Forwarded-Host is spoofed
- */
+function shouldUseSecureCookie(req) {
+  const host = String(req?.headers?.get('host') || '').trim().toLowerCase();
+  const fwdProto = String(req?.headers?.get('x-forwarded-proto') || '').trim().toLowerCase();
+  const isHttps = String(req?.url || '').startsWith('https://') || fwdProto === 'https';
+  if (isLocalHostnameHeader(host) && !isHttps) return false;
+  return isHttps || (typeof process !== 'undefined' && process.env?.NODE_ENV === 'production');
+}
+
+export function buildSessionCookie(token, maxAgeSec = 7 * 86400, req = null) {
+  const parts = [
+    `${SESSION_COOKIE}=${encodeURIComponent(token)}`,
+    'Path=/',
+    'HttpOnly',
+    'SameSite=Lax',
+    `Max-Age=${Math.max(60, Math.trunc(maxAgeSec))}`,
+  ];
+  if (shouldUseSecureCookie(req)) parts.push('Secure');
+  return parts.join('; ');
+}
+
+export function buildClearSessionCookie(req = null) {
+  const parts = [`${SESSION_COOKIE}=`, 'Path=/', 'HttpOnly', 'SameSite=Lax', 'Max-Age=0'];
+  if (shouldUseSecureCookie(req)) parts.push('Secure');
+  return parts.join('; ');
+}
+
+export function getSupabaseAdmin() {
+  const url = typeof process !== 'undefined' ? process.env.NEXT_PUBLIC_SUPABASE_URL : '';
+  const serviceKey = typeof process !== 'undefined' ? process.env.SUPABASE_SERVICE_ROLE_KEY : '';
+  const anonKey = typeof process !== 'undefined' ? process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY : '';
+  if (!url || !serviceKey) return null;
+  const headers = { 'Content-Type': 'application/json', apikey: serviceKey };
+  if (serviceKey.startsWith('eyJ')) {
+    headers.Authorization = `Bearer ${serviceKey}`;
+  }
+  return { url, headers, serviceKey, anonKey: anonKey || serviceKey };
+}
+
 export function isStrictLocalhostDev(req) {
   if (typeof process === 'undefined' || process.env?.NODE_ENV !== 'development') {
     return false;
@@ -177,23 +247,53 @@ export async function verifySupabaseOAuthJwt(admin, token) {
       hd: meta.hd || email.split('@')[1] || '',
       emailVerified: true,
     };
-  } catch (e) {
+  } catch {
+    return null;
+  }
+}
+
+export async function exchangeSupabasePkceCode(admin, authCode, codeVerifier) {
+  const supaUrl = (admin && admin.url) || process.env.NEXT_PUBLIC_SUPABASE_URL || '';
+  const supaAnon = (admin && admin.anonKey) || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '';
+  if (!supaUrl || !supaAnon || !authCode || !codeVerifier) return null;
+  try {
+    const res = await fetch(`${supaUrl}/auth/v1/token?grant_type=pkce`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        apikey: supaAnon,
+      },
+      body: JSON.stringify({
+        auth_code: String(authCode),
+        code_verifier: String(codeVerifier),
+      }),
+      cache: 'no-store',
+    });
+    if (!res.ok) return null;
+    const data = await res.json().catch(() => null);
+    const accessToken = data && typeof data.access_token === 'string' ? data.access_token : '';
+    if (!accessToken) return null;
+    const profile = await verifySupabaseOAuthJwt(admin, accessToken);
+    if (!profile) return null;
+    return { profile, accessToken };
+  } catch {
     return null;
   }
 }
 
 export async function verifyGoogleIdToken(idToken) {
   if (!idToken || typeof idToken !== 'string') return null;
+  const expectedClientId =
+    typeof process !== 'undefined' ? String(process.env?.NEXT_PUBLIC_GOOGLE_CLIENT_ID || '').trim() : '';
+  if (!expectedClientId) return null;
   try {
     const res = await fetch(`https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(idToken)}`, {
       cache: 'no-store',
     });
     if (!res.ok) return null;
     const info = await res.json();
-    const expectedClientId = typeof process !== 'undefined' ? process.env?.NEXT_PUBLIC_GOOGLE_CLIENT_ID || '' : '';
-    if (expectedClientId && info.aud && info.aud !== expectedClientId) {
-      return null;
-    }
+    if (info.aud !== expectedClientId) return null;
+    if (info.iss !== 'accounts.google.com' && info.iss !== 'https://accounts.google.com') return null;
     const email = normalizeEmail(info.email || '');
     const verified = info.email_verified === true || info.email_verified === 'true';
     if (!email || !verified) return null;
@@ -205,7 +305,7 @@ export async function verifyGoogleIdToken(idToken) {
       hd: info.hd || email.split('@')[1] || '',
       emailVerified: true,
     };
-  } catch (e) {
+  } catch {
     return null;
   }
 }
@@ -219,12 +319,25 @@ export function invalidateAccessPolicyCache() {
   cachedPolicyAt = 0;
 }
 
+function getServerBootstrapPolicy() {
+  const domRaw = typeof process !== 'undefined' ? process.env?.BOOTSTRAP_ALLOWED_DOMAINS || '' : '';
+  const emRaw = typeof process !== 'undefined' ? process.env?.BOOTSTRAP_ALLOWED_EMAILS || '' : '';
+  const allowedDomains = domRaw.split(',').map(normalizeDomain).filter(Boolean);
+  const allowedEmails = emRaw.split(',').map(normalizeEmail).filter(Boolean);
+  return normalizeAccessPolicy({
+    ...DEFAULT_ACCESS_POLICY,
+    allowedDomains,
+    allowedEmails,
+  });
+}
+
 export async function fetchServerAccessPolicy(admin, { force = false } = {}) {
   if (!force && cachedPolicy && Date.now() - cachedPolicyAt < POLICY_CACHE_TTL_MS) {
     return cachedPolicy;
   }
+  const bootstrap = getServerBootstrapPolicy();
   if (!admin) {
-    return normalizeAccessPolicy(DEFAULT_ACCESS_POLICY);
+    return bootstrap;
   }
   try {
     const res = await fetch(
@@ -232,20 +345,21 @@ export async function fetchServerAccessPolicy(admin, { force = false } = {}) {
       { headers: admin.headers, cache: 'no-store' }
     );
     if (!res.ok) {
-      return cachedPolicy || normalizeAccessPolicy(DEFAULT_ACCESS_POLICY);
+      return cachedPolicy || bootstrap;
     }
     const rows = await res.json();
     const row = Array.isArray(rows) && rows[0] ? rows[0] : null;
+    const rowData = row && row.data && typeof row.data === 'object' ? row.data : {};
     const normalized = normalizeAccessPolicy({
-      ...DEFAULT_ACCESS_POLICY,
-      ...(row && row.data && typeof row.data === 'object' ? row.data : {}),
-      ...(row && row.updated_at && !(row.data && row.data.updatedAt) ? { updatedAt: row.updated_at } : {}),
+      ...bootstrap,
+      ...rowData,
+      ...(row && row.updated_at && !rowData.updatedAt ? { updatedAt: row.updated_at } : {}),
     });
     cachedPolicy = normalized;
     cachedPolicyAt = Date.now();
     return normalized;
-  } catch (e) {
-    return cachedPolicy || normalizeAccessPolicy(DEFAULT_ACCESS_POLICY);
+  } catch {
+    return cachedPolicy || bootstrap;
   }
 }
 
@@ -280,13 +394,13 @@ export async function lookupDbUser(admin, email) {
   if (!admin || !cleanEmail) return null;
   try {
     const res = await fetch(
-      `${admin.url}/rest/v1/users?email=eq.${encodeURIComponent(cleanEmail)}&select=id,email,name,role,status,session_version,created_at,auth_uid&limit=1`,
+      `${admin.url}/rest/v1/users?email=eq.${encodeURIComponent(cleanEmail)}&select=id,email,name,role,status,session_version,created_at,auth_uid,primary_team_id&limit=1`,
       { headers: admin.headers, cache: 'no-store' }
     );
     if (!res.ok) return null;
     const rows = await res.json();
     return Array.isArray(rows) && rows[0] ? rows[0] : null;
-  } catch (e) {
+  } catch {
     return null;
   }
 }
@@ -311,7 +425,7 @@ export async function revokeUnauthorizedAutoProvision(admin, dbUser, policy) {
       }),
     });
     return true;
-  } catch (e) {
+  } catch {
     return false;
   }
 }
@@ -324,20 +438,89 @@ export async function writeAuthAuditLog(admin, entry) {
       headers: { ...admin.headers, Prefer: 'return=minimal' },
       body: JSON.stringify(entry),
     });
-  } catch (e) {
-    // Best-effort audit logging
+  } catch {}
+}
+
+export function buildTreeCatMap(tree = []) {
+  const map = new Map();
+  const walk = (nodes) => {
+    if (!Array.isArray(nodes)) return;
+    for (const n of nodes) {
+      if (!n || !n.id) continue;
+      map.set(String(n.id), n);
+      if (Array.isArray(n.kids)) walk(n.kids);
+    }
+  };
+  walk(tree);
+  return map;
+}
+
+export function canServerViewItem(item, caller, catMap = null, shares = [], userTeams = []) {
+  if (!item || item.status === 'Deleted') return false;
+  const role = caller?.role || 'guest';
+  if (isAdminRole(role)) return true;
+
+  const callerName = String(caller?.name || '').trim();
+  const callerEmail = String(caller?.email || '').trim().toLowerCase();
+  const direct =
+    Array.isArray(shares) &&
+    shares.some(
+      (s) =>
+        s &&
+        s.targetType === 'item' &&
+        Number(s.targetId) === Number(item.id) &&
+        (s.grantee === callerName ||
+          (callerEmail && String(s.grantee || '').toLowerCase() === callerEmail) ||
+          userTeams.includes(s.grantee))
+    );
+
+  if (role === 'guest') {
+    return item.status === 'Approved' && (item.vis === 'Public' || direct);
   }
+
+  const isAuthor =
+    (callerEmail && String(item.authorEmail || '').trim().toLowerCase() === callerEmail) ||
+    (callerName && item.author === callerName);
+  const cat = catMap && item.node ? catMap.get(String(item.node)) : null;
+
+  if (role === 'editor' && (isAuthor || (cat && cat.owner === callerName))) {
+    return true;
+  }
+  if (item.status !== 'Approved') {
+    if (role !== 'editor') return false;
+    if (cat && Array.isArray(cat.editTeams) && cat.editTeams.length) {
+      return cat.editTeams.some((t) => userTeams.includes(t));
+    }
+    return true;
+  }
+  if (direct || isAuthor) return true;
+  if (item.vis === 'Restricted') return false;
+  if (cat && cat.vis === 'Restricted') {
+    const allowedUsers = Array.isArray(cat.users) ? cat.users : [];
+    const allowedTeams = Array.isArray(cat.teams) ? cat.teams : [];
+    if (allowedUsers.includes(callerName) || allowedUsers.includes(callerEmail)) return true;
+    if (allowedTeams.some((t) => userTeams.includes(t))) return true;
+    return false;
+  }
+  return true;
 }
 
 export async function authenticateEdgeRequest(
   req,
   admin,
-  { allowGuest = false, allowUnauthenticatedGuest = false, allowRevitScope = false, forcePolicyRefresh = false } = {}
+  {
+    allowGuest = false,
+    allowUnauthenticatedGuest = false,
+    allowRevitScope = false,
+    allowLegacyLookupScope = false,
+    forcePolicyRefresh = false,
+  } = {}
 ) {
   const authHdr = req.headers.get('authorization') || '';
-  const bearer = authHdr.toLowerCase().startsWith('bearer ') ? authHdr.slice(7).trim() : '';
+  const hdrBearer = authHdr.toLowerCase().startsWith('bearer ') ? authHdr.slice(7).trim() : '';
+  const cookieTok = parseCookie(req, SESSION_COOKIE);
+  const bearer = hdrBearer || cookieTok;
   const supaTok = String(req.headers.get('x-datum-supa-token') || '').trim();
-  // Never trust JSON body or query string params as an identity claim; localhost dev strictly requires the explicit header
   const requestedEmail = normalizeEmail(req.headers.get('x-datum-user-email') || '');
 
   let verifiedEmail = '';
@@ -345,10 +528,20 @@ export async function authenticateEdgeRequest(
   let isGuestSession = false;
 
   if (bearer && bearer !== 'local-dev-session' && bearer !== 'local-fallback-token') {
-    const hmac = await verifyHmacJwt(bearer, { ignoreExp: Boolean(allowRevitScope) });
+    const hmac = await verifyHmacJwt(bearer);
     if (hmac.valid && hmac.claims) {
       hmacClaims = hmac.claims;
-      if (hmac.claims.scope === 'revit_lookup_only' && !allowRevitScope) {
+      const scope = hmac.claims.scope || 'web';
+      if (scope === 'revit_lookup_only' && !allowLegacyLookupScope) {
+        return {
+          ok: false,
+          status: 403,
+          accessDenied: true,
+          code: 'SCOPE_FORBIDDEN',
+          error: 'Legacy Revit lookup token cannot access this endpoint; re-authenticate plugin.',
+        };
+      }
+      if (scope === 'revit_plugin' && !allowRevitScope) {
         return {
           ok: false,
           status: 403,
@@ -374,8 +567,6 @@ export async function authenticateEdgeRequest(
     }
   }
 
-  // Strictly scoped localhost dev bypass: NEVER allowed when Host is non-local or NODE_ENV !== 'development',
-  // and NEVER bypasses explicit malformed/forged bearer tokens.
   if (
     !verifiedEmail &&
     !isGuestSession &&
@@ -403,6 +594,7 @@ export async function authenticateEdgeRequest(
       }
       return {
         ok: true,
+        scope: 'guest',
         caller: { id: null, email: '', name: 'External Guest', role: 'guest', status: 'active' },
         policy,
         verdict: guestVerdict,
@@ -460,10 +652,14 @@ export async function authenticateEdgeRequest(
 
   return {
     ok: true,
+    scope: (hmacClaims && hmacClaims.scope) || 'web',
     caller: {
       id: dbUser ? dbUser.id : null,
       email: verifiedEmail,
-      name: (dbUser && dbUser.name) || (hmacClaims && hmacClaims.name) || (verifiedEmail ? verifiedEmail.split('@')[0] : 'External Guest'),
+      name:
+        (dbUser && dbUser.name) ||
+        (hmacClaims && hmacClaims.name) ||
+        (verifiedEmail ? verifiedEmail.split('@')[0] : 'External Guest'),
       role: effectiveRole,
       status: (dbUser && dbUser.status) || 'active',
     },

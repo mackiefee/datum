@@ -420,7 +420,13 @@ export function runAiEdgeLogic(payload) {
 }
 
 export function runGovernanceScanLogic(payload) {
-  const { items = [], categories = [], today = "2026-10-22", requiredIds = [], acks = {} } = payload || {};
+  const {
+    items = [],
+    categories = [],
+    today = new Date().toISOString().slice(0, 10),
+    requiredIds = [],
+    acks = {},
+  } = payload || {};
   const catMap = new Map(categories.map((c) => [c.id, c]));
   const itemMap = new Map(items.map((r) => [r.id, r]));
 
@@ -452,15 +458,17 @@ export function runGovernanceScanLogic(payload) {
       titleBuckets[normTitle] = titleBuckets[normTitle] || [];
       titleBuckets[normTitle].push(r.id);
     }
-    for (const [targetId, kind] of r.links || []) {
+    for (const rawLink of r.links || []) {
+      const targetId = Array.isArray(rawLink) ? rawLink[0] : rawLink && typeof rawLink === "object" ? rawLink.to : rawLink;
+      const kind = Array.isArray(rawLink) ? rawLink[1] : rawLink && typeof rawLink === "object" ? rawLink.kind : "soft";
       if (kind === "hard") {
         const target = itemMap.get(targetId);
-        if (!target || target.status === "Archived") {
+        if (!target || target.status === "Archived" || target.status === "Deleted") {
           brokenDependencies.push({
             sourceId: r.id,
             sourceTitle: r.title,
             targetId,
-            reason: target ? `Depends on archived "${target.title}"` : "Target item missing",
+            reason: target ? `Depends on ${String(target.status || "archived").toLowerCase()} "${target.title}"` : "Target item missing",
           });
         }
       }
@@ -469,7 +477,7 @@ export function runGovernanceScanLogic(payload) {
 
   return {
     scannedAt: new Date().toISOString(),
-    totalActive: items.filter((r) => r.status !== "Archived").length,
+    totalActive: items.filter((r) => r.status !== "Archived" && r.status !== "Deleted").length,
     staleItems,
     missingSummaryItems,
     brokenDependencies,

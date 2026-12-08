@@ -294,7 +294,7 @@ export function PlannerManageSheet({
               </button>
             </div>
             <p className="pl-sheet-foot">
-              Categories are remembered across all projects and synced privately to Supabase.
+              Categories are remembered across all projects and synced privately to your account.
             </p>
           </${Fragment}>`}
     </form>

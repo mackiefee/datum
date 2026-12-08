@@ -137,13 +137,6 @@
   gap: 6px;
 }
 
-.nm-quick-lbl {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--sub);
-  margin-right: 4px;
-}
-
 .nm-quick-chip {
   height: 28px;
   padding: 0 12px;
@@ -567,7 +560,7 @@
 .nm-sheet-ov {
   position: fixed;
   inset: 0;
-  z-index: 220;
+  z-index: var(--z-sheet, 120);
   background: rgba(0, 0, 0, 0.36);
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
@@ -970,36 +963,37 @@
   .nm-wrap {
     padding: 0 2px;
   }
-  .nm-hd {
+  .nm-wrap .pdl-top.pdl-top-sub {
     flex-direction: column;
     align-items: flex-start;
     gap: 10px;
   }
-  .nm-hd-acts {
+  .nm-wrap .pdl-top-r {
     width: 100%;
     overflow-x: auto;
     scrollbar-width: none;
   }
-  .nm-hd-acts::-webkit-scrollbar {
+  .nm-wrap .pdl-top-r::-webkit-scrollbar {
     display: none;
   }
-  .nm-presets {
+  .nm-quick-row {
     flex-wrap: nowrap;
     overflow-x: auto;
     padding-bottom: 4px;
     scrollbar-width: none;
   }
-  .nm-presets::-webkit-scrollbar {
+  .nm-quick-row::-webkit-scrollbar {
     display: none;
   }
-  .nm-presets > * {
+  .nm-quick-row > * {
     flex: none;
   }
-  .a3d-compact .a3d-stage {
+  .a3d-compact .a3d-stage-card,
+  .a3d-compact .a3d-viewport {
     min-height: 240px;
   }
   .nm-seg-row,
-  .nm-layer-row {
+  .nm-dyn-row {
     flex-wrap: wrap;
     gap: 8px;
   }

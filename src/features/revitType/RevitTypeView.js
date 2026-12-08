@@ -43,6 +43,8 @@ function inferPattern(name = '', fn = '') {
   return (FN_PALETTE[fn] && FN_PALETTE[fn].pattern) || 'solid';
 }
 
+const SYNTHETIC_BANNER_RE = /^(3D Assembly & Wall Standards|Architectural Detail Reference|Selected Revit Type)$/i;
+
 function buildLiveAssemblyFromCtx(ctx) {
   if (!ctx) return null;
   const rawLayers = Array.isArray(ctx.layers) ? ctx.layers : [];
@@ -92,7 +94,8 @@ function buildLiveAssemblyFromCtx(ctx) {
   }
 
   const parsedW = parseFloat(String(ctx.width || '').replace(/[^0-9.]/g, '')) || 0;
-  if (parsedW > 0 || ctx.typeName) {
+  const isSynthetic = !ctx.typeName || SYNTHETIC_BANNER_RE.test(ctx.typeName);
+  if (parsedW > 0 || !isSynthetic) {
     const mm = parsedW > 0 ? Math.round(parsedW) : 150;
     return {
       id: 'revit-live-single',
@@ -130,6 +133,7 @@ function buildLiveAssemblyFromCtx(ctx) {
 
 export function RevitTypeView({
   ctx,
+  initialAssemblyId = null,
   res = [],
   imgs = {},
   tree = [],
@@ -157,7 +161,7 @@ export function RevitTypeView({
   const isSyntheticBanner =
     !ctx ||
     !ctx.typeName ||
-    /^(3D Assembly & Wall Standards|Architectural Detail Reference|Selected Revit Type)$/i.test(ctx.typeName);
+    SYNTHETIC_BANNER_RE.test(ctx.typeName);
 
   const namingAudit = useMemo(() => {
     if (isSyntheticBanner) return null;
@@ -298,21 +302,21 @@ export function RevitTypeView({
           </p>`}
     </section>`}
 
-    ${liveAssembly &&
-    html`<section className="rt-sec">
+    <section className="rt-sec">
       <div className="rt-sec-head">
-        <h2>Live 3D Model</h2>
+        <h2>${liveAssembly ? 'Live 3D Model' : '3D Wall Assembly Standards'}</h2>
         <span className="rt-pill">
-          ${liveAssembly.layers.length} real Revit layers · ${liveAssembly.thickness}
+          ${liveAssembly ? `${liveAssembly.layers.length} real Revit layers · ${liveAssembly.thickness}` : 'Interactive Layer Explorer'}
         </span>
       </div>
       <${Assembly3DView}
         embedded=${true}
+        initialAssemblyId=${initialAssemblyId}
         customAssembly=${liveAssembly}
         onRead=${onRead}
         onToast=${onToast}
       />
-    </section>`}
+    </section>
 
     <div className="rt-tabs-bar">
       <div className="nm-seg-pill rt-tabs" role="tablist" aria-label="Revit type references">

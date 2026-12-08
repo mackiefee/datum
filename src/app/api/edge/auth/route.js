@@ -1,7 +1,11 @@
 import {
   DEFAULT_ACCESS_POLICY,
+  SESSION_COOKIE,
   authenticateEdgeRequest,
+  buildClearSessionCookie,
+  buildSessionCookie,
   evaluateAccessPolicy,
+  exchangeSupabasePkceCode,
   fetchServerAccessPolicy,
   getSupabaseAdmin,
   isAdminRole,
@@ -9,7 +13,9 @@ import {
   lookupDbUser,
   mapDbRole,
   normalizeAccessPolicy,
+  parseCookie,
   revokeUnauthorizedAutoProvision,
+  safeServerError,
   saveServerAccessPolicy,
   signHmacJwt,
   toPublicLoginPolicy,
@@ -18,17 +24,87 @@ import {
   verifySupabaseOAuthJwt,
   writeAuthAuditLog,
 } from '../../../../lib/edgeAuth.js';
+import { getUserAiMode, normalizeEmail } from '../../../../lib/accessPolicy.js';
+import { checkRateLimit, clientIpKey } from '../../../../lib/rateLimit.js';
 
 export const runtime = 'edge';
 
-function jsonResp(data, status = 200) {
+function jsonResp(data, status = 200, extraHeaders = {}) {
   return new Response(JSON.stringify(data), {
     status,
     headers: {
       'Content-Type': 'application/json',
       'Cache-Control': 'no-store',
+      ...extraHeaders,
     },
   });
+}
+
+async function finishOAuthSignIn({ admin, profile, policy, source, req }) {
+  const dbUser = await lookupDbUser(admin, profile.email);
+  const verdict = evaluateAccessPolicy({
+    email: profile.email,
+    isGuest: false,
+    dbUser,
+    policy,
+  });
+
+  if (!verdict.allowed) {
+    if (dbUser) {
+      await revokeUnauthorizedAutoProvision(admin, dbUser, policy);
+    }
+    await writeAuthAuditLog(admin, {
+      email: profile.email,
+      provider: 'google',
+      event_type: verdict.code === 'ACCOUNT_DEACTIVATED' ? 'login_blocked_deactivated' : 'login_blocked_whitelist',
+      hosted_domain: profile.hd,
+      metadata: { google_sub: profile.sub, code: verdict.code, reason: verdict.reason, source },
+    });
+    return jsonResp(
+      {
+        ok: false,
+        accessDenied: true,
+        code: verdict.code,
+        error: verdict.reason,
+      },
+      403,
+      { 'Set-Cookie': buildClearSessionCookie(req) }
+    );
+  }
+
+  const claims = {
+    sub: profile.sub,
+    email: profile.email,
+    name: (dbUser && dbUser.name) || profile.name,
+    avatar: profile.avatar || '',
+    hd: profile.hd || profile.email.split('@')[1] || '',
+    provider: 'google',
+    emailVerified: true,
+    role: mapDbRole(verdict.effectiveRole || (dbUser && dbUser.role), 'Member'),
+    scope: 'web',
+    sv: (dbUser && dbUser.session_version) || 1,
+    iat: Date.now(),
+    exp: Date.now() + 1000 * 60 * 60 * 24 * 7,
+  };
+  const signedToken = await signHmacJwt(claims);
+  await writeAuthAuditLog(admin, {
+    email: profile.email,
+    user_id: dbUser ? dbUser.id : null,
+    provider: 'google',
+    event_type: 'login_success',
+    hosted_domain: claims.hd,
+    metadata: { google_sub: claims.sub, source, matched_rule: verdict.matchedRule },
+  });
+  return jsonResp(
+    {
+      ok: true,
+      claims,
+      aiMode: getUserAiMode(policy, profile.email),
+      policy: toPublicLoginPolicy(policy),
+    },
+    200,
+    { 'Set-Cookie': buildSessionCookie(signedToken, 7 * 86400, req) }
+  );
 }
 
 export async function GET(req) {
@@ -44,29 +120,47 @@ export async function GET(req) {
 }
 
 export async function POST(req) {
+  const rl = checkRateLimit(clientIpKey(req, 'edge-auth'), { limit: 30, windowMs: 60_000 });
+  if (!rl.allowed) {
+    return jsonResp({ ok: false, error: 'Too many authentication requests. Try again shortly.' }, 429);
+  }
+
   try {
     const body = await req.json();
-    const { action = 'issue', profile, token, idToken } = body || {};
+    const { action = 'issue', profile, token, idToken, code, codeVerifier } = body || {};
     const admin = getSupabaseAdmin();
 
+    if (action === 'logout') {
+      return jsonResp({ ok: true }, 200, { 'Set-Cookie': buildClearSessionCookie(req) });
+    }
+
     if (action === 'verify') {
-      const checked = await verifyHmacJwt(token);
+      const candidateToken = token || parseCookie(req, SESSION_COOKIE);
+      const checked = await verifyHmacJwt(candidateToken);
       if (!checked.valid || !checked.claims) {
-        return jsonResp({ valid: false, reason: checked.reason || 'Invalid token' }, 401);
+        return jsonResp(
+          { valid: false, reason: checked.reason || 'Invalid token' },
+          401,
+          { 'Set-Cookie': buildClearSessionCookie(req) }
+        );
       }
-      if (checked.claims.scope === 'revit_lookup_only') {
+      if (checked.claims.scope === 'revit_lookup_only' || checked.claims.scope === 'revit_plugin') {
         return jsonResp(
           { valid: false, accessDenied: true, code: 'SCOPE_FORBIDDEN', reason: 'Revit plugin token cannot access web session' },
           403
         );
       }
       const policy = await fetchServerAccessPolicy(admin, { force: true });
-      const email = String(checked.claims.email || '').trim().toLowerCase();
+      const email = normalizeEmail(checked.claims.email || '');
       const isGuest = checked.claims.provider === 'guest' || checked.claims.role === 'Guest' || checked.claims.role === 'guest';
       const dbUser = !isGuest && email ? await lookupDbUser(admin, email) : null;
 
       if (dbUser && checked.claims.sv && Number(dbUser.session_version || 1) > Number(checked.claims.sv)) {
-        return jsonResp({ valid: false, accessDenied: true, code: 'SESSION_REVOKED', reason: 'Session revoked' }, 401);
+        return jsonResp(
+          { valid: false, accessDenied: true, code: 'SESSION_REVOKED', reason: 'Session revoked' },
+          401,
+          { 'Set-Cookie': buildClearSessionCookie(req) }
+        );
       }
 
       const verdict = evaluateAccessPolicy({ email, isGuest, dbUser, policy });
@@ -76,7 +170,8 @@ export async function POST(req) {
         }
         return jsonResp(
           { valid: false, accessDenied: true, code: verdict.code, reason: verdict.reason },
-          403
+          403,
+          { 'Set-Cookie': buildClearSessionCookie(req) }
         );
       }
 
@@ -86,6 +181,7 @@ export async function POST(req) {
           ...checked.claims,
           role: mapDbRole(verdict.effectiveRole || (dbUser && dbUser.role), checked.claims.role || (isGuest ? 'Guest' : 'Member')),
         },
+        aiMode: isGuest ? 'standard' : getUserAiMode(policy, email),
         policy: {
           ...toPublicLoginPolicy(policy),
           isLocalDev: isStrictLocalhostDev(req),
@@ -93,77 +189,28 @@ export async function POST(req) {
       });
     }
 
+    if (action === 'exchange_supabase_code') {
+      if (!code || !codeVerifier) {
+        return jsonResp({ ok: false, error: 'PKCE authorization code and verifier are required' }, 400);
+      }
+      const exchanged = await exchangeSupabasePkceCode(admin, code, codeVerifier);
+      if (!exchanged || !exchanged.profile) {
+        return jsonResp({ ok: false, error: 'Failed to exchange Google OAuth authorization code' }, 401);
+      }
+      const policy = await fetchServerAccessPolicy(admin, { force: true });
+      return finishOAuthSignIn({ admin, profile: exchanged.profile, policy, source: 'oauth_pkce', req });
+    }
+
     if (action === 'verify_supabase_token') {
       if (!token) {
-        return jsonResp({ ok: false, error: 'Supabase OAuth token is required' }, 400);
+        return jsonResp({ ok: false, error: 'Sign-in token is required' }, 400);
       }
       const supaProfile = await verifySupabaseOAuthJwt(admin, token);
       if (!supaProfile) {
-        return jsonResp({ ok: false, error: 'Invalid or unverified Supabase OAuth token' }, 401);
+        return jsonResp({ ok: false, error: 'Invalid or expired sign-in token' }, 401);
       }
-
-      const [dbUser, policy] = await Promise.all([
-        lookupDbUser(admin, supaProfile.email),
-        fetchServerAccessPolicy(admin, { force: true }),
-      ]);
-
-      const verdict = evaluateAccessPolicy({
-        email: supaProfile.email,
-        isGuest: false,
-        dbUser,
-        policy,
-      });
-
-      if (!verdict.allowed) {
-        if (dbUser) {
-          await revokeUnauthorizedAutoProvision(admin, dbUser, policy);
-        }
-        await writeAuthAuditLog(admin, {
-          email: supaProfile.email,
-          provider: 'google',
-          event_type: verdict.code === 'ACCOUNT_DEACTIVATED' ? 'login_blocked_deactivated' : 'login_blocked_whitelist',
-          hosted_domain: supaProfile.hd,
-          metadata: { google_sub: supaProfile.sub, code: verdict.code, reason: verdict.reason, source: 'oauth' },
-        });
-        return jsonResp(
-          {
-            ok: false,
-            accessDenied: true,
-            code: verdict.code,
-            error: verdict.reason,
-          },
-          403
-        );
-      }
-
-      const claims = {
-        sub: supaProfile.sub,
-        email: supaProfile.email,
-        name: (dbUser && dbUser.name) || supaProfile.name,
-        avatar: supaProfile.avatar || '',
-        hd: supaProfile.hd || supaProfile.email.split('@')[1] || '',
-        provider: 'google',
-        emailVerified: true,
-        role: mapDbRole(verdict.effectiveRole || (dbUser && dbUser.role), 'Member'),
-        sv: (dbUser && dbUser.session_version) || 1,
-        iat: Date.now(),
-        exp: Date.now() + 1000 * 60 * 60 * 24 * 7,
-      };
-      const signedToken = await signHmacJwt(claims);
-      await writeAuthAuditLog(admin, {
-        email: supaProfile.email,
-        user_id: dbUser ? dbUser.id : null,
-        provider: 'google',
-        event_type: 'login_success',
-        hosted_domain: claims.hd,
-        metadata: { google_sub: claims.sub, source: 'oauth', matched_rule: verdict.matchedRule },
-      });
-      return jsonResp({
-        ok: true,
-        claims,
-        token: signedToken,
-        policy: toPublicLoginPolicy(policy),
-      });
+      const policy = await fetchServerAccessPolicy(admin, { force: true });
+      return finishOAuthSignIn({ admin, profile: supaProfile, policy, source: 'oauth', req });
     }
 
     if (action === 'get_policy') {
@@ -212,7 +259,7 @@ export async function POST(req) {
       if (!isAdminRole(auth.caller.role)) {
         return jsonResp({ ok: false, error: 'Administrator privileges required' }, 403);
       }
-      const targetEmail = String(body.email || '').trim().toLowerCase();
+      const targetEmail = normalizeEmail(body.email || '');
       const targetIsGuest = Boolean(body.isGuest);
       const dbUser = !targetIsGuest && targetEmail ? await lookupDbUser(admin, targetEmail) : null;
       const draftPolicy = body.policy ? normalizeAccessPolicy(body.policy) : auth.policy || DEFAULT_ACCESS_POLICY;
@@ -225,18 +272,15 @@ export async function POST(req) {
       return jsonResp({ ok: true, verdict, inDirectory: Boolean(dbUser), directoryStatus: dbUser ? dbUser.status : null });
     }
 
-    // action === 'issue': Session issuance from Google ID token or strict localhost development
+    // action === 'issue': Session issuance from Google ID token, Guest (if enabled), or strict localhost dev
     const isGuest = profile && profile.provider === 'guest';
     const policy = await fetchServerAccessPolicy(admin, { force: true });
 
     if (isGuest) {
-      const email = String(profile?.email || 'partner@client.example').trim().toLowerCase();
+      const email = normalizeEmail(profile?.email || 'partner@client.example') || 'partner@client.example';
       const verdict = evaluateAccessPolicy({ email, isGuest: true, dbUser: null, policy });
       if (!verdict.allowed) {
-        return jsonResp(
-          { ok: false, accessDenied: true, code: verdict.code, error: verdict.reason },
-          403
-        );
+        return jsonResp({ ok: false, accessDenied: true, code: verdict.code, error: verdict.reason }, 403);
       }
       const claims = {
         sub: profile.googleSub || `guest-${Date.now()}`,
@@ -247,12 +291,17 @@ export async function POST(req) {
         provider: 'guest',
         emailVerified: false,
         role: 'Guest',
+        scope: 'web',
         sv: 1,
         iat: Date.now(),
         exp: Date.now() + 1000 * 60 * 60 * 12,
       };
       const signedToken = await signHmacJwt(claims);
-      return jsonResp({ ok: true, claims, token: signedToken, policy: toPublicLoginPolicy(policy) });
+      return jsonResp(
+        { ok: true, claims, aiMode: 'standard', policy: toPublicLoginPolicy(policy) },
+        200,
+        { 'Set-Cookie': buildSessionCookie(signedToken, 12 * 3600, req) }
+      );
     }
 
     let verifiedProfile = null;
@@ -265,12 +314,16 @@ export async function POST(req) {
       if (!profile || !profile.email) {
         return jsonResp({ ok: false, error: 'Email is required' }, 400);
       }
+      const cleanLocalEmail = normalizeEmail(profile.email);
+      if (!cleanLocalEmail) {
+        return jsonResp({ ok: false, error: 'Valid email is required' }, 400);
+      }
       verifiedProfile = {
         sub: profile.googleSub || `local-${Date.now()}`,
-        email: String(profile.email).trim().toLowerCase(),
-        name: String(profile.name || String(profile.email).split('@')[0]).trim(),
+        email: cleanLocalEmail,
+        name: String(profile.name || cleanLocalEmail.split('@')[0]).trim(),
         avatar: profile.avatar || '',
-        hd: String(profile.email).trim().toLowerCase().split('@')[1] || '',
+        hd: cleanLocalEmail.split('@')[1] || '',
         emailVerified: profile.emailVerified !== false,
       };
     } else {
@@ -285,70 +338,12 @@ export async function POST(req) {
       );
     }
 
-    const email = verifiedProfile.email;
-    const domain = email.split('@')[1] || '';
-
     if (verifiedProfile.emailVerified === false) {
       return jsonResp({ ok: false, accessDenied: true, code: 'UNVERIFIED_EMAIL', error: 'Security block: Google account email must be verified.' }, 403);
     }
 
-    const dbUser = await lookupDbUser(admin, email);
-    if (profile?.status === 'deactivated' && !(dbUser && dbUser.role === 'super_admin')) {
-      return jsonResp({ ok: false, accessDenied: true, code: 'ACCOUNT_DEACTIVATED', error: 'Account deactivated by administrator.' }, 403);
-    }
-
-    const verdict = evaluateAccessPolicy({
-      email,
-      isGuest: false,
-      dbUser,
-      policy,
-    });
-
-    if (!verdict.allowed) {
-      await writeAuthAuditLog(admin, {
-        email,
-        provider: 'google',
-        event_type: verdict.code === 'ACCOUNT_DEACTIVATED' ? 'login_blocked_deactivated' : 'login_blocked_whitelist',
-        hosted_domain: domain,
-        metadata: { code: verdict.code, reason: verdict.reason, source: 'edge_session' },
-      });
-      return jsonResp(
-        { ok: false, accessDenied: true, code: verdict.code, error: verdict.reason },
-        403
-      );
-    }
-
-    const claims = {
-      sub: verifiedProfile.sub || `g-${Date.now()}`,
-      email,
-      name: (dbUser && dbUser.name) || verifiedProfile.name,
-      avatar: verifiedProfile.avatar || '',
-      hd: verifiedProfile.hd || domain,
-      provider: 'google',
-      emailVerified: true,
-      role: mapDbRole(verdict.effectiveRole || (dbUser && dbUser.role), 'Member'),
-      sv: (dbUser && dbUser.session_version) || 1,
-      iat: Date.now(),
-      exp: Date.now() + 1000 * 60 * 60 * 24 * 7,
-    };
-
-    const signedToken = await signHmacJwt(claims);
-    await writeAuthAuditLog(admin, {
-      email,
-      user_id: dbUser ? dbUser.id : null,
-      provider: claims.provider,
-      event_type: 'login_success',
-      hosted_domain: domain,
-      metadata: { google_sub: claims.sub, source: 'edge_session', matched_rule: verdict.matchedRule },
-    });
-
-    return jsonResp({
-      ok: true,
-      claims,
-      token: signedToken,
-      policy: toPublicLoginPolicy(policy),
-    });
+    return finishOAuthSignIn({ admin, profile: verifiedProfile, policy, source: 'edge_session', req });
   } catch (err) {
-    return jsonResp({ ok: false, error: String(err) }, 500);
+    return safeServerError(err, 'edge/auth', 500);
   }
 }

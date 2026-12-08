@@ -1,11 +1,45 @@
-export const esc=t=>String(t||"").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
-export const inl=t=>esc(t).replace(/\[\[([^|\]]+)\|(\d+)\]\]/g,'<a href="#doc-$2" data-wiki-id="$2" class="datum-wiki-lk">$1</a>').replace(/\[\[([^|\]]+)\]\]/g,'<span class="datum-wiki-unresolved">$1</span>').replace(/\[([^\]]+)\]\(((?:utk:\/\/open\?|(?:https?:\/\/[^)\s]+)?\/open[?#]|https?:)[^)\s]+)\)/gi,(a,l,u)=>/^(?:utk:\/\/open\?|(?:https?:\/\/[^)\s]+)?\/open[?#])/i.test(u)?'<a href="'+u+'" class="rvt-lk">'+l+'</a>':'<a href="'+u+'" target="_blank" rel="noopener noreferrer">'+l+'</a>').replace(/`([^`]+)`/g,"<code>$1</code>").replace(/==(?:\[([a-z]+)\])?([^=]+)==/g,(a,c,x)=>c?'<mark data-hl="'+c+'">'+x+'</mark>':'<mark>'+x+'</mark>').replace(/%%\[([a-z]+)\]([^%]+)%%/g,'<span data-c="$1">$2</span>').replace(/\+\+([^+]+)\+\+/g,"<u>$1</u>").replace(/~~([^~]+)~~/g,"<s>$1</s>").replace(/\*\*([^*]+)\*\*/g,"<b>$1</b>").replace(/\*([^*\s][^*]*)\*/g,"<i>$1</i>");
+import { safeUrl } from './sanitizeCore.js';
+
+const unescAttr = (s) =>
+  String(s || '')
+    .replace(/&amp;/g, '&')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>');
+
+export const esc = (t) =>
+  String(t || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+
+export const inl = (t) =>
+  esc(t)
+    .replace(/\[\[([^|\]]+)\|(\d+)\]\]/g, '<a href="#doc-$2" data-wiki-id="$2" class="datum-wiki-lk">$1</a>')
+    .replace(/\[\[([^|\]]+)\]\]/g, '<span class="datum-wiki-unresolved">$1</span>')
+    .replace(/\[([^\]]+)\]\(((?:utk:\/\/open\?|(?:https?:\/\/[^)\s]+)?\/open[?#]|https?:)[^)\s]+)\)/gi, (a, l, u) => {
+      const clean = safeUrl(unescAttr(u), { allowUtk: true, allowMailto: false });
+      if (!clean) return l;
+      return /^(?:utk:\/\/open\?|(?:https?:\/\/[^)\s]+)?\/open[?#])/i.test(clean)
+        ? '<a href="' + esc(clean) + '" class="rvt-lk">' + l + '</a>'
+        : '<a href="' + esc(clean) + '" target="_blank" rel="noopener noreferrer">' + l + '</a>';
+    })
+    .replace(/`([^`]+)`/g, '<code>$1</code>')
+    .replace(/==(?:\[([a-z]+)\])?([^=]+)==/g, (a, c, x) => (c ? '<mark data-hl="' + c + '">' + x + '</mark>' : '<mark>' + x + '</mark>'))
+    .replace(/%%\[([a-z]+)\]([^%]+)%%/g, '<span data-c="$1">$2</span>')
+    .replace(/\+\+([^+]+)\+\+/g, '<u>$1</u>')
+    .replace(/~~([^~]+)~~/g, '<s>$1</s>')
+    .replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>')
+    .replace(/\*([^*\s][^*]*)\*/g, '<i>$1</i>');
 export const plain=b=>String(b||"").replace(/\[\[([^|\]]+)\|[^\]]*\]\]/g,"$1").replace(/\[\[([^\]]+)\]\]/g,"$1").replace(/!\[[^\]]*\]\([^)]*\)/g,"").replace(/^:::(?:toggle|cards|quote|qa)\s*/gim," ").replace(/^:::\s*$/gim," ").replace(/\s*::\s*/g," ").replace(/\{align=(?:center|right|left)\}\s*/g,"").replace(/%%\[[a-z]+\]|%%/g,"").replace(/==\[[a-z]+\]/g,"==").replace(/[#>*`|]/g," ").replace(/\s+/g," ").trim();
 
 const bodyToPars=lines=>{
   const joined=lines.join("\n").trim();
   if(!joined)return "";
-  return joined.split(/\n{2,}/).map(ch=>ch.trim()).filter(Boolean).map(ch=>"<p>"+inl(ch.replace(/\n+/g,"<br>"))+"</p>").join("");
+  return joined.split(/\n{2,}/).map(ch=>ch.trim()).filter(Boolean).map(ch=>"<p>"+ch.split(/\n+/).map(l=>inl(l)).join("<br>")+"</p>").join("");
 };
 
 export function md(src,im,chk){
@@ -49,12 +83,13 @@ export function md(src,im,chk){
     else if(m=l.match(/^:::toggle\s*(.*)/i)){fl();const sum=m[1]||"Toggle";const b=[];i++;while(i<L.length&&!/^:::\s*$/.test(L[i]))b.push(L[i++]);o.push('<details class="tgl" open><summary>'+inl(sum)+'</summary><div class="tgl-b">'+inl(b.join(" ")||" ")+"</div></details>")}
     else if(m=l.match(/^(?:\{align=(center|right)\}\s*)?(#{1,3})\s+(.*)/)){fl();const al=m[1]?' style="text-align:'+m[1]+'"':"",lv=m[2].length,id="s"+toc.length,cleanT=m[3].replace(/\[\[([^|\]]+)\|[^\]]*\]\]/g,"$1").replace(/\[\[([^\]]+)\]\]/g,"$1").replace(/`([^`]+)`/g,"$1").replace(/==(?:\[[a-z]+\])?([^=]+)==/g,"$1").replace(/%%\[[a-z]+\]([^%]+)%%/g,"$1").replace(/\+\+([^+]+)\+\+/g,"$1").replace(/\*\*([^*]+)\*\*/g,"$1").replace(/\*([^*]+)\*/g,"$1").replace(/~~([^~]+)~~/g,"$1").trim();toc.push({id,t:cleanT,l:lv});o.push("<h"+lv+' id="'+id+'"'+al+">"+inl(m[3])+"</h"+lv+">")}
     else if(/^---+$/.test(l)){fl();o.push("<hr>")}
-    else if(m=l.match(/^!\[([^\]]*)\]\((img:\w+|(?:https?:\/\/|data:image\/)(?:[^\s|()]|\([^)\s]*\))+)(?:\|(\d+))?\)\s*$/)){
+    else if(m=l.match(/^!\[([^\]]*)\]\((img:\w+|(?:https?:\/\/|\/api\/upload\?|data:image\/)(?:[^\s|()]|\([^)\s]*\))+)(?:\|(\d+))?\)\s*$/)){
       fl();
       const ref=m[2],w=m[3]&&m[3]!=="100"?m[3]:"";
       let u=ref,idAttr="";
       if(ref.startsWith("img:")){const k=ref.slice(4);u=im&&im[k];idAttr=' data-id="'+k+'"';}
-      if(u&&!u.startsWith("idb:")){const ld=imgCount++===0?"eager":"lazy";o.push("<figure"+(w?' data-w="'+w+'"':"")+'><img src="'+esc(u)+'"'+idAttr+(w?' data-w="'+w+'"':"")+' alt="'+esc(m[1])+'" loading="'+ld+'" decoding="async">'+(m[1]?"<figcaption>"+esc(m[1])+"</figcaption>":"")+"</figure>")}
+      const cleanU=u&&!u.startsWith("idb:")?safeUrl(u,{allowMailto:false,allowDataImage:true}):"";
+      if(cleanU){const ld=imgCount++===0?"eager":"lazy";o.push("<figure"+(w?' data-w="'+w+'"':"")+'><img src="'+esc(cleanU)+'"'+idAttr+(w?' data-w="'+w+'"':"")+' alt="'+esc(m[1])+'" loading="'+ld+'" decoding="async">'+(m[1]?"<figcaption>"+esc(m[1])+"</figcaption>":"")+"</figure>")}
     }
     else if(/^>/.test(l)){fl();const b=[];while(i<L.length&&/^>/.test(L[i]))b.push(L[i++].replace(/^>\s?/,""));i--;let k="";const t=b.join(" ").replace(/^\[!(note|tip|warn)\]\s*/i,(a,x)=>(k=x.toLowerCase(),""));o.push('<blockquote class="'+k+'">'+(k?"<b>"+{note:"Note",tip:"Tip",warn:"Warning"}[k]+"</b>":"")+inl(t)+"</blockquote>")}
     else if(LI.test(l)){fl();const ord=/^\s*\d+\./.test(l),b=[];while(i<L.length&&LI.test(L[i]))b.push(L[i++].replace(/^\s*([-*]|\d+\.)\s+/,""));i--;const T=ord?"ol":"ul";o.push("<"+T+">"+b.map(x=>{const c=x.match(/^\[( |x)\]\s+(.*)/i);if(c){const k=ck++,on=(c[1]!==" ")!==chk.includes(k);return'<li class="ck'+(on?" on":"")+'" data-k="'+k+'">'+inl(c[2])+"</li>"}return"<li>"+inl(x)+"</li>"}).join("")+"</"+T+">")}

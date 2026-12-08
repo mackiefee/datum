@@ -177,7 +177,7 @@ export function InviteUserSheet({ open, teams = [], isSuperAdmin, busy, onClose,
         <div className="qc-cell">
           <input
             type="email"
-            placeholder="Google email (e.g. name@planit.studio)"
+            placeholder="Google email (e.g. name@company.com)"
             value=${form.email}
             onChange=${(e) => setForm({ ...form, email: e.target.value })}
             required
@@ -223,7 +223,7 @@ export function InviteUserSheet({ open, teams = [], isSuperAdmin, busy, onClose,
             />
           </div>
         </div>
-        <p className="pl-sheet-foot">Saves directly to Supabase public.users for Google OAuth sign-in.</p>
+        <p className="pl-sheet-foot">Adds this account to the workspace directory for Google sign-in.</p>
       </form>
     </div>`,
     portalRoot
@@ -274,7 +274,7 @@ export function ConfirmUserActionSheet({
         <div className="cd-warn-box">
           <b>${target.user.name}</b> (${target.user.email})
           ${isDelete
-            ? ' will be permanently removed from Supabase public.users & auth.users. Owned standards and categories are reassigned before deletion.'
+            ? ' will be permanently removed from the workspace. Owned standards and categories are reassigned before deletion.'
             : ' will immediately lose workspace access while preserving historical attribution. Owned items transfer to the fallback owner.'}
         </div>
         <div className="qc-cell">

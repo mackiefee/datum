@@ -75,6 +75,7 @@ async function callEdge(path, payload, fallbackFn) {
     const res = await fetch(path, {
       method: 'POST',
       headers: authHeaders,
+      credentials: 'same-origin',
       body: JSON.stringify(payload),
     });
     if (res.ok) return await res.json();
@@ -163,7 +164,11 @@ export const edgeClient = {
         }
       : payload;
 
-    const out = await callEdge('/api/edge/ai', slimPayload, runAiEdgeLogic);
+    const out = await callEdge(
+      '/api/edge/ai',
+      slimPayload,
+      (p) => (p?.action === 'rewrite_selection' ? { ok: false, text: '', llm: false } : runAiEdgeLogic(p))
+    );
     if (isCacheable) {
       if (aiCache.size >= AI_CACHE_MAX) {
         const oldest = aiCache.keys().next().value;

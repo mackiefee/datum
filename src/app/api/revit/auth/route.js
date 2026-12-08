@@ -5,9 +5,11 @@ import {
   getSupabaseAdmin,
   lookupDbUser,
   mapDbRole,
+  safeServerError,
   signHmacJwt,
   verifyHmacJwt,
 } from '../../../../lib/edgeAuth.js';
+import { checkRateLimit, clientIpKey } from '../../../../lib/rateLimit.js';
 
 export const runtime = 'edge';
 
@@ -22,9 +24,9 @@ function jsonResp(data, status = 200) {
 }
 
 export async function verifyRevitTokenAgainstPolicy(token, admin) {
-  const checked = await verifyHmacJwt(token, { ignoreExp: true });
+  const checked = await verifyHmacJwt(token);
   if (!checked.valid || !checked.claims) {
-    return { valid: false, status: 401, reason: checked.reason || 'Invalid token' };
+    return { valid: false, status: 401, reason: checked.reason || 'Invalid or expired token' };
   }
   const policy = await fetchServerAccessPolicy(admin, { force: true });
   if (policy.allowRevitPlugin === false) {
@@ -58,10 +60,13 @@ export async function verifyRevitTokenAgainstPolicy(token, admin) {
 }
 
 export async function POST(req) {
+  const rl = checkRateLimit(clientIpKey(req, 'revit-auth'), { limit: 15, windowMs: 60_000 });
+  if (!rl.allowed) return jsonResp({ ok: false, error: 'Too many requests' }, 429);
+
   const admin = getSupabaseAdmin();
   try {
     const body = await req.json();
-    const { action = 'login', email = '', token = '' } = body || {};
+    const { action = 'login', token = '' } = body || {};
 
     if (action === 'verify') {
       const checked = await verifyRevitTokenAgainstPolicy(token, admin);
@@ -78,10 +83,11 @@ export async function POST(req) {
       );
     }
 
-    // Require an authenticated web session (or strict localhost dev header) to issue a revit_lookup_only token
+    // Require an active web session to issue a new revit_plugin token (Revit tokens cannot self-renew indefinitely)
     const auth = await authenticateEdgeRequest(req, admin, {
       allowGuest: false,
-      allowRevitScope: true,
+      allowRevitScope: false,
+      allowLegacyLookupScope: false,
       forcePolicyRefresh: true,
     });
     if (!auth.ok) {
@@ -118,7 +124,7 @@ export async function POST(req) {
       name: user.name,
       avatar: user.avatar,
       role: user.role,
-      scope: 'revit_lookup_only',
+      scope: 'revit_plugin',
       client: 'revit-plugin',
       sv: (auth.dbUser && auth.dbUser.session_version) || 1,
       exp: Date.now() + 30 * 24 * 60 * 60 * 1000,
@@ -126,7 +132,7 @@ export async function POST(req) {
 
     return jsonResp({ ok: true, token: jwt, user });
   } catch (e) {
-    return jsonResp({ ok: false, error: e.message || 'Auth error' }, 500);
+    return safeServerError(e, 'revit/auth/POST', 500);
   }
 }
 

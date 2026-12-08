@@ -13,3 +13,8 @@ out/
 
 # Supabase CLI temp files
 supabase/.temp/
+
+# Revit Toolkit local build/cache artifacts
+toolkit/__pycache__/
+toolkit/plugin/_stdlib/
+toolkit/plugin/dist/

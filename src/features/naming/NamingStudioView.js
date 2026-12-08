@@ -190,7 +190,7 @@ export function NamingStudioView({
   const [customDraftActive, setCustomDraftActive] = useState(false);
   const [copiedJustNow, setCopiedJustNow] = useState(false);
 
-  const [batchText, setBatchText] = useState(SAMPLE_BATCH_AUDIT);
+  const [batchText, setBatchText] = useState('');
 
   const [sheetOpen, setSheetOpen] = useState(false);
   const [sheetTab, setSheetTab] = useState('codes');

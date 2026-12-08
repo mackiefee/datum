@@ -26,8 +26,8 @@ export function Pal(p) {
 
   const flatCats = useMemo(() => buildFlat(p.tree || []), [p.tree]);
   const allowedCats = useMemo(
-    () => flatCats.filter((c) => can.viewCat(c, p.role, p.userName)).map((c) => c.id),
-    [flatCats, p.role, p.userName]
+    () => flatCats.filter((c) => can.viewCat(c, p.role, p.userName, p.userTeams)).map((c) => c.id),
+    [flatCats, p.role, p.userName, p.userTeams]
   );
 
   const recordTopbarRect = () => {
@@ -133,6 +133,9 @@ export function Pal(p) {
       query: t,
       userRole: p.role,
       userName: p.userName,
+      userEmail: p.userEmail || '',
+      aiMode: p.aiMode || 'standard',
+      directShareIds: p.directShareIds || [],
       allowedCategories: allowedCats,
       items: p.res || [],
       personalTasks: p.privTasks || [],
@@ -140,6 +143,7 @@ export function Pal(p) {
       personalResources: p.privResources || [],
       today: TODAY,
     });
+    if (p.onLogSearch) p.onLogSearch(t, (out.sources || []).length);
     setAiAns({
       q: t,
       src: out.sources || [],
@@ -149,21 +153,24 @@ export function Pal(p) {
     });
   };
 
+  const canCreate = p.canCreate !== undefined ? p.canCreate : can.createDraft(p.role);
   const A = [
-    ...(can.createDraft(p.role) ? [["Create article or resource", "plus", "new"]] : []),
+    ...(canCreate ? [["New Document", "plus", "new"]] : []),
     ...(!isGuest
       ? [
-          ["My Tasks & Second Brain", "check", "tasks"],
-          ["Morning Focus Dashboard", "spark", "focus"],
+          ["Tasks & Notes", "check", "tasks"],
+          ["Focus Dashboard (Tasks & Notes)", "spark", "focus"],
           ["New Personal Task (Alt+N)", "plus", "quick-task"],
           ["New Private Note", "note", "quick-note"],
           ["Save Script or Link", "link", "quick-resource"],
         ]
       : []),
+    ...(canCreate ? [["Import .docx document", "doc", "import-docx"]] : []),
     ["Knowledge Space (3D)", "globe", "kb-space"],
-    ["Newsfeed & Stories", "feed", "feed"],
-    ["Scripts & Links Hub", "code", "scripts"],
-    ["Naming Studio (Wall & Element Builder)", "layers", "view", "naming"],
+    ["Newsfeed", "feed", "feed"],
+    ["Scripts & Links", "code", "scripts"],
+    ["Naming Studio", "layers", "view", "naming"],
+    ["3D Wall Assemblies & Details", "layers", "view", "type"],
     ...(can.admin(p.role) ? [["Administration & Governance", "shield", "view", "admin"]] : []),
     ["Change theme", "spark", "theme"],
   ];
@@ -263,7 +270,7 @@ export function Pal(p) {
     })),
     ...(s
       ? [
-          { t: "Ask AI: “" + q.trim() + "”", d: "Permission-filtered inline answer", n: "spark", c: "#bf5af2", run: () => runInlineAi(q.trim()) },
+          { t: "Ask AI: “" + q.trim() + "”", d: "Permission-filtered inline answer", n: "spark", c: "#0a84ff", run: () => runInlineAi(q.trim()) },
           { t: "All results for “" + q.trim() + "”", d: "Search full catalog", n: "search", run: () => p.act("all", q.trim()) },
         ]
       : []),
@@ -499,7 +506,9 @@ export function Pal(p) {
                             key=${idx}
                             className="sw-cite"
                             onClick=${() => {
-                              const src = aiAns.src[Number(x) - 1];
+                              const src =
+                                (aiAns.src || []).find((item) => Number(item?.index) === Number(x)) ||
+                                aiAns.src[Number(x) - 1];
                               if (src) p.act("read", src.id, src.sectionId);
                             }}
                           >[${x}]</sup>`

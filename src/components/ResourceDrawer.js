@@ -1,11 +1,12 @@
-import { html, Fragment, useState, useEffect } from '../lib/react.js';
+import { html, Fragment, useState, useEffect, useRef } from '../lib/react.js';
 import { ST, TY, DC, VIS, STG, DISC, RD, ROLES, TODAY, can, normRole } from '../config/constants.js';
 import { buildFlat, byId } from '../data/spaces.js';
 import { TPL } from '../data/templates.js';
-import { NEWS_CATEGORIES } from '../data/newsPosts.js';
+import { NEWS_CATEGORIES } from '../config/newsCategories.js';
 import { NEWS_TPL, estimateReadTime } from '../utils/newsMarkdown.js';
 import { fmt } from '../utils/format.js';
 import { edgeClient } from '../lib/edgeClient.js';
+import { safeUrl } from '../utils/sanitizeCore.js';
 import { Ic } from './Icon.js';
 import { Pill, VisPill, Mn } from './Badge.js';
 import { Select } from './Select.js';
@@ -33,7 +34,7 @@ function SwitchRow({ label, hint, checked, onToggle, disabled }) {
 }
 
 export function Drawer(p) {
-  const { r, res, role, tree, userName, users = [], shares = [], newsProjects = ['General', 'C10_INTERIOR'] } = p;
+  const { r, res, role, tree, userName, users = [], shares = [], newsProjects = ['General'] } = p;
   const isNews = r.type === 'news';
   const tplMap = isNews ? NEWS_TPL : TPL;
   const [tab, setTab] = useState(p.initialTab || "o");
@@ -48,6 +49,19 @@ export function Drawer(p) {
   const [tplOpen, setTplOpen] = useState(false);
   const [confirmDel, setConfirmDel] = useState(false);
   const [, setBridgeTick] = useState(0);
+  const urlTimerRef = useRef(null);
+  const pendingUrlRef = useRef(null);
+  const rIdRef = useRef(r.id);
+  rIdRef.current = r.id;
+
+  const flushUrlDraft = () => {
+    clearTimeout(urlTimerRef.current);
+    if (pendingUrlRef.current !== null && p.onInlineUpdate) {
+      const nextUrl = pendingUrlRef.current;
+      pendingUrlRef.current = null;
+      p.onInlineUpdate(rIdRef.current, { url: nextUrl });
+    }
+  };
 
   useEffect(() => {
     setTab(p.initialTab || "o");
@@ -55,10 +69,13 @@ export function Drawer(p) {
     setSm(null);
     setSmBusy(false);
     setUrlDraft(r.url || "");
+    pendingUrlRef.current = null;
+    clearTimeout(urlTimerRef.current);
     setAddingTag(false);
     setNewTag("");
     setTplOpen(false);
     setConfirmDel(false);
+    return () => flushUrlDraft();
   }, [r.id, p.initialTab]);
 
   useEffect(() => {
@@ -389,13 +406,18 @@ export function Drawer(p) {
                           onChange=${(e) => {
                             const val = e.target.value;
                             setUrlDraft(val);
-                            commitMeta({ url: val });
+                            pendingUrlRef.current = val;
+                            clearTimeout(urlTimerRef.current);
+                            urlTimerRef.current = setTimeout(() => {
+                              flushUrlDraft();
+                            }, 450);
                           }}
+                          onBlur=${flushUrlDraft}
                         />
-                        ${urlDraft.trim() &&
+                        ${urlDraft.trim() && safeUrl(urlDraft.trim(), { allowMailto: false }) &&
                         html`<a
                           className="insp-url-go"
-                          href=${urlDraft.trim()}
+                          href=${safeUrl(urlDraft.trim(), { allowMailto: false })}
                           target="_blank"
                           rel="noopener noreferrer"
                           title="Open target URL"
@@ -403,9 +425,11 @@ export function Drawer(p) {
                           <${Ic} n="openx" s=${13} />
                         </a>`}
                       </div>`
-                    : html`<a className="insp-link-btn" href=${r.url} target="_blank" rel="noopener noreferrer">
+                    : safeUrl(r.url, { allowMailto: false })
+                    ? html`<a className="insp-link-btn" href=${safeUrl(r.url, { allowMailto: false })} target="_blank" rel="noopener noreferrer">
                         Open resource <${Ic} n="openx" s=${12} />
-                      </a>`}
+                      </a>`
+                    : null}
                 </div>
               </div>`}
             </div>
@@ -594,14 +618,14 @@ export function Drawer(p) {
               ${(canEditItem || canPublishItem) &&
               p.onVerify &&
               html`<button type="button" className="insp-act" onClick=${() => p.onVerify(r.id)}>
-                <span className="insp-act-ico" style=${{ color: "#34c759" }}><${Ic} n="check" s=${15} /></span>
+                <span className="insp-act-ico" style=${{ color: "var(--green)" }}><${Ic} n="check" s=${15} /></span>
                 <span className="insp-act-lbl">Verify Up to Date</span>
               </button>`}
 
               ${!isGuest &&
               p.onFlagOutdated &&
               html`<button type="button" className="insp-act" onClick=${() => p.onFlagOutdated(r.id)}>
-                <span className="insp-act-ico" style=${{ color: "#ff9f0a" }}><${Ic} n="clock" s=${15} /></span>
+                <span className="insp-act-ico" style=${{ color: "var(--amber)" }}><${Ic} n="clock" s=${15} /></span>
                 <span className="insp-act-lbl">Flag as Outdated</span>
               </button>`}
 
@@ -680,7 +704,7 @@ export function Drawer(p) {
 
             ${sm &&
             html`<div className="insp-ai-box">
-              <b>Edge AI Summary</b>
+              <b>AI Summary</b>
               <p>${sm.s}</p>
               ${sm.t.length > 0 &&
               html`<div className="insp-tags-wrap" style=${{ padding: "8px 0 0" }}>

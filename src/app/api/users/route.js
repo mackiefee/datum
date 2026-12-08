@@ -5,8 +5,10 @@
   fetchServerAccessPolicy,
   getSupabaseAdmin,
   isAdminRole,
+  safeServerError,
   saveServerAccessPolicy,
 } from '../../../lib/edgeAuth.js';
+import { normalizeEmail } from '../../../lib/accessPolicy.js';
 
 export const runtime = 'edge';
 
@@ -22,7 +24,7 @@ function jsonResp(data, status = 200) {
   });
 }
 
-function mapUserRow(row, teamsById, membersByUserId) {
+function mapUserRow(row, teamsById, membersByUserId, includeAdminMeta = false) {
   const primaryTeam = row.primary_team_id ? teamsById.get(row.primary_team_id) : null;
   const memberTeamNames = membersByUserId.get(row.id) || [];
   const teamNames = [];
@@ -37,7 +39,6 @@ function mapUserRow(row, teamsById, membersByUserId) {
 
   return {
     id: row.id,
-    authUid: row.auth_uid || null,
     name: row.name || (row.email ? row.email.split('@')[0] : 'User'),
     email: row.email || '',
     avatar: row.avatar_url || '',
@@ -50,30 +51,35 @@ function mapUserRow(row, teamsById, membersByUserId) {
     hostedDomain: row.hosted_domain || '',
     emailVerified: Boolean(row.email_verified),
     provider: row.role === 'guest' ? 'guest' : 'google',
-    lastLoginAt: row.last_login_at || null,
-    lastSeenAt: row.last_seen_at || null,
-    createdAt: row.created_at || null,
+    ...(includeAdminMeta
+      ? {
+          authUid: row.auth_uid || null,
+          lastLoginAt: row.last_login_at || null,
+          lastSeenAt: row.last_seen_at || null,
+          createdAt: row.created_at || null,
+        }
+      : {}),
   };
 }
 
-async function fetchDirectoryPayload(admin) {
+async function fetchDirectoryPayload(admin, includeAdminMeta = false) {
   const [usersRes, teamsRes, membersRes] = await Promise.all([
     fetch(
       `${admin.url}/rest/v1/users?select=id,auth_uid,name,email,avatar_url,role,status,primary_team_id,title,hosted_domain,email_verified,last_login_at,last_seen_at,created_at&order=created_at.asc,name.asc`,
-      { headers: admin.headers }
+      { headers: admin.headers, cache: 'no-store' }
     ),
     fetch(
       `${admin.url}/rest/v1/teams?select=id,name,group_type,color,lead_user_id,created_at&order=name.asc`,
-      { headers: admin.headers }
+      { headers: admin.headers, cache: 'no-store' }
     ),
     fetch(`${admin.url}/rest/v1/team_members?select=team_id,user_id,team_role`, {
       headers: admin.headers,
+      cache: 'no-store',
     }),
   ]);
 
   if (!usersRes.ok) {
-    const msg = await usersRes.text().catch(() => '');
-    throw new Error(`Supabase users query failed (${usersRes.status}): ${msg.slice(0, 140)}`);
+    throw new Error(`Supabase users query failed (${usersRes.status})`);
   }
 
   const rawUsers = await usersRes.json();
@@ -111,7 +117,7 @@ async function fetchDirectoryPayload(admin) {
     }
   }
 
-  const mappedUsers = usersList.map((row) => mapUserRow(row, teamsById, membersByUserId));
+  const mappedUsers = usersList.map((row) => mapUserRow(row, teamsById, membersByUserId, includeAdminMeta));
   const mappedTeams = teamsList.map((t) => {
     const leadUser = t.lead_user_id ? usersById.get(t.lead_user_id) : null;
     return {
@@ -131,23 +137,50 @@ async function fetchDirectoryPayload(admin) {
 async function resolveFallbackUserId(admin, targetId, preferredFallbackId = '') {
   if (preferredFallbackId && UUID_RE.test(preferredFallbackId) && preferredFallbackId !== targetId) {
     const chk = await fetch(
-      `${admin.url}/rest/v1/users?id=eq.${encodeURIComponent(preferredFallbackId)}&status=eq.active&select=id&limit=1`,
+      `${admin.url}/rest/v1/users?id=eq.${encodeURIComponent(preferredFallbackId)}&status=eq.active&select=id,email,name&limit=1`,
       { headers: admin.headers }
     );
     if (chk.ok) {
       const rows = await chk.json();
-      if (Array.isArray(rows) && rows[0]) return rows[0].id;
+      if (Array.isArray(rows) && rows[0]) return rows[0];
     }
   }
   const candRes = await fetch(
-    `${admin.url}/rest/v1/users?status=eq.active&id=neq.${encodeURIComponent(targetId)}&role=in.(super_admin,admin,editor)&select=id,role&order=role.asc,created_at.asc&limit=1`,
+    `${admin.url}/rest/v1/users?status=eq.active&id=neq.${encodeURIComponent(targetId)}&role=in.(super_admin,admin,editor)&select=id,email,name,role&order=role.asc,created_at.asc&limit=1`,
     { headers: admin.headers }
   );
   if (candRes.ok) {
     const rows = await candRes.json();
-    if (Array.isArray(rows) && rows[0]) return rows[0].id;
+    if (Array.isArray(rows) && rows[0]) return rows[0];
   }
   return null;
+}
+
+async function reassignSharedCatalogOwnership(admin, targetEmail, fallbackUser) {
+  if (!admin || !targetEmail || !fallbackUser) return;
+  try {
+    const itemsRes = await fetch(
+      `${admin.url}/rest/v1/shared_catalog_items?select=id,data`,
+      { headers: admin.headers, cache: 'no-store' }
+    );
+    if (!itemsRes.ok) return;
+    const rows = await itemsRes.json();
+    const cleanTarget = targetEmail.trim().toLowerCase();
+    for (const r of Array.isArray(rows) ? rows : []) {
+      if (r && r.data && String(r.data.authorEmail || '').trim().toLowerCase() === cleanTarget) {
+        const nextData = {
+          ...r.data,
+          authorEmail: fallbackUser.email || r.data.authorEmail,
+          author: fallbackUser.name || r.data.author,
+        };
+        await fetch(`${admin.url}/rest/v1/shared_catalog_items?id=eq.${r.id}`, {
+          method: 'PATCH',
+          headers: admin.headers,
+          body: JSON.stringify({ data: nextData, updated_at: new Date().toISOString() }),
+        }).catch(() => null);
+      }
+    }
+  } catch {}
 }
 
 async function supaReq(admin, path, init = {}) {
@@ -156,8 +189,7 @@ async function supaReq(admin, path, init = {}) {
     headers: { ...admin.headers, ...(init.headers || {}) },
   });
   if (!res.ok) {
-    const txt = await res.text().catch(() => '');
-    throw new Error(`Supabase ${init.method || 'GET'} ${path} failed (${res.status}): ${txt.slice(0, 180)}`);
+    throw new Error(`Supabase ${init.method || 'GET'} ${path} failed (${res.status})`);
   }
   return res;
 }
@@ -178,16 +210,17 @@ export async function GET(req) {
     if (auth.caller.role === 'guest') {
       return jsonResp({ error: 'External guests cannot browse internal directory', accessDenied: true }, 403);
     }
-    const payload = await fetchDirectoryPayload(admin);
+    const includeAdminMeta = isAdminRole(auth.caller.role) && auth.scope !== 'revit_plugin';
+    const payload = await fetchDirectoryPayload(admin, includeAdminMeta);
     return jsonResp(payload);
   } catch (err) {
-    return jsonResp({ error: err.message || 'Failed to load directory' }, 500);
+    return safeServerError(err, 'users/GET', 500);
   }
 }
 
 export async function POST(req) {
   const admin = getSupabaseAdmin();
-  if (!admin) return jsonResp({ error: 'Supabase not configured' }, 503);
+  if (!admin) return jsonResp({ error: 'Database not configured' }, 503);
 
   try {
     const auth = await authenticateEdgeRequest(req, admin, { allowGuest: false });
@@ -228,15 +261,20 @@ export async function POST(req) {
           body: JSON.stringify({ team_id: createdTeam.id, user_id: leadUserId, team_role: 'lead' }),
         }).catch(() => null);
       }
-      const payload = await fetchDirectoryPayload(admin);
+      const payload = await fetchDirectoryPayload(admin, true);
       return jsonResp({ ok: true, team: createdTeam, ...payload });
     }
 
-    // Invite / Add user to public.users
-    const email = String(body.email || '').trim().toLowerCase();
-    if (!email || !email.includes('@')) {
+    const email = normalizeEmail(body.email || '');
+    if (!email) {
       return jsonResp({ error: 'Valid Google email is required' }, 400);
     }
+
+    const curPolicy = await fetchServerAccessPolicy(admin, { force: true });
+    if ((curPolicy.blockedEmails || []).includes(email) && auth.caller.role !== 'super_admin') {
+      return jsonResp({ error: 'Only SuperAdmin can unblock or invite a blocked email address' }, 403);
+    }
+
     const name = String(body.name || email.split('@')[0]).trim().slice(0, 120);
     const title = String(body.title || '').trim().slice(0, 140);
     let dbRole = APP_TO_DB_ROLE[body.role] || 'member';
@@ -289,11 +327,9 @@ export async function POST(req) {
       }).catch(() => null);
     }
 
-    // Also add invited email to access_policy whitelist (and un-block if previously blocked)
     let updatedPolicy = null;
-    if (body.addToWhitelist !== false) {
+    if (body.addToWhitelist !== false && auth.caller.role === 'super_admin') {
       try {
-        const curPolicy = await fetchServerAccessPolicy(admin, { force: true });
         const nextAllowed = [...new Set([...(curPolicy.allowedEmails || []), email])];
         const nextBlocked = (curPolicy.blockedEmails || []).filter((e) => e !== email);
         updatedPolicy = await saveServerAccessPolicy(
@@ -301,9 +337,7 @@ export async function POST(req) {
           { ...curPolicy, allowedEmails: nextAllowed, blockedEmails: nextBlocked },
           auth.caller.email
         );
-      } catch (e) {
-        // Non-fatal if meta update fails
-      }
+      } catch {}
     }
 
     await supaReq(admin, '/rest/v1/activities', {
@@ -316,11 +350,11 @@ export async function POST(req) {
         target_type: 'user',
         target_id: row.id,
         target_title: `${name} (${email})`,
-        details: { role: dbRole, dept: body.dept || '', addedToWhitelist: body.addToWhitelist !== false },
+        details: { role: dbRole, dept: body.dept || '', addedToWhitelist: Boolean(updatedPolicy) },
       }),
     }).catch(() => null);
 
-    const payload = await fetchDirectoryPayload(admin);
+    const payload = await fetchDirectoryPayload(admin, true);
     return jsonResp({
       ok: true,
       userId: row.id,
@@ -328,13 +362,13 @@ export async function POST(req) {
       ...payload,
     });
   } catch (err) {
-    return jsonResp({ error: err.message || 'User invite failed' }, 500);
+    return safeServerError(err, 'users/POST', 500);
   }
 }
 
 export async function PATCH(req) {
   const admin = getSupabaseAdmin();
-  if (!admin) return jsonResp({ error: 'Supabase not configured' }, 503);
+  if (!admin) return jsonResp({ error: 'Database not configured' }, 503);
 
   try {
     const auth = await authenticateEdgeRequest(req, admin, { allowGuest: false });
@@ -371,15 +405,15 @@ export async function PATCH(req) {
           { method: 'DELETE' }
         );
       }
-      const payload = await fetchDirectoryPayload(admin);
+      const payload = await fetchDirectoryPayload(admin, true);
       return jsonResp({ ok: true, ...payload });
     }
 
     const rawId = String(body.id || '').trim();
-    const rawEmail = String(body.email || '').trim().toLowerCase();
+    const rawEmail = normalizeEmail(body.email || '');
     const lookupFilter = UUID_RE.test(rawId)
       ? `id=eq.${encodeURIComponent(rawId)}`
-      : rawEmail && rawEmail.includes('@')
+      : rawEmail
       ? `email=eq.${encodeURIComponent(rawEmail)}`
       : '';
     if (!lookupFilter) {
@@ -403,16 +437,17 @@ export async function PATCH(req) {
       if (target.id === auth.caller.id) {
         return jsonResp({ error: 'You cannot deactivate your own active account' }, 400);
       }
-      const fallbackId = await resolveFallbackUserId(admin, target.id, body.fallbackUserId);
-      if (fallbackId) {
+      const fallbackUser = await resolveFallbackUserId(admin, target.id, body.fallbackUserId);
+      if (fallbackUser) {
         await supaReq(admin, '/rest/v1/rpc/deactivate_user_and_transfer_ownership', {
           method: 'POST',
           body: JSON.stringify({
             p_user_id: target.id,
-            p_fallback_user_id: fallbackId,
+            p_fallback_user_id: fallbackUser.id,
             p_actor_id: auth.caller.id,
           }),
         });
+        await reassignSharedCatalogOwnership(admin, target.email, fallbackUser);
       } else {
         await supaReq(admin, `/rest/v1/users?id=eq.${encodeURIComponent(target.id)}`, {
           method: 'PATCH',
@@ -423,7 +458,7 @@ export async function PATCH(req) {
         method: 'PATCH',
         body: JSON.stringify({ session_version: Number(target.session_version || 1) + 1 }),
       }).catch(() => null);
-      const payload = await fetchDirectoryPayload(admin);
+      const payload = await fetchDirectoryPayload(admin, true);
       return jsonResp({ ok: true, ...payload });
     }
 
@@ -432,7 +467,7 @@ export async function PATCH(req) {
         method: 'PATCH',
         body: JSON.stringify({ status: 'active' }),
       });
-      const payload = await fetchDirectoryPayload(admin);
+      const payload = await fetchDirectoryPayload(admin, true);
       return jsonResp({ ok: true, ...payload });
     }
 
@@ -460,16 +495,16 @@ export async function PATCH(req) {
       });
     }
 
-    const payload = await fetchDirectoryPayload(admin);
+    const payload = await fetchDirectoryPayload(admin, true);
     return jsonResp({ ok: true, ...payload });
   } catch (err) {
-    return jsonResp({ error: err.message || 'Failed to update user' }, 500);
+    return safeServerError(err, 'users/PATCH', 500);
   }
 }
 
 export async function DELETE(req) {
   const admin = getSupabaseAdmin();
-  if (!admin) return jsonResp({ error: 'Supabase not configured' }, 503);
+  if (!admin) return jsonResp({ error: 'Database not configured' }, 503);
 
   try {
     const auth = await authenticateEdgeRequest(req, admin, { allowGuest: false });
@@ -490,12 +525,12 @@ export async function DELETE(req) {
     const urlId = new URL(req.url).searchParams.get('id') || '';
     const urlFallback = new URL(req.url).searchParams.get('fallbackUserId') || '';
     const rawId = String(body?.id || urlId || '').trim();
-    const rawEmail = String(body?.email || '').trim().toLowerCase();
+    const rawEmail = normalizeEmail(body?.email || '');
     const preferredFallback = String(body?.fallbackUserId || urlFallback || '').trim();
 
     const lookupFilter = UUID_RE.test(rawId)
       ? `id=eq.${encodeURIComponent(rawId)}`
-      : rawEmail && rawEmail.includes('@')
+      : rawEmail
       ? `email=eq.${encodeURIComponent(rawEmail)}`
       : '';
     if (!lookupFilter) {
@@ -512,6 +547,7 @@ export async function DELETE(req) {
       return jsonResp({ error: 'User not found in database' }, 404);
     }
     const id = target.id;
+    const cleanTargetEmail = normalizeEmail(target.email || '');
     if (id === auth.caller.id) {
       return jsonResp({ error: 'You cannot delete your own account' }, 400);
     }
@@ -519,13 +555,17 @@ export async function DELETE(req) {
       return jsonResp({ error: 'Only Super Admin can delete another Super Admin' }, 403);
     }
 
-    const fallbackId = await resolveFallbackUserId(admin, target.id, preferredFallback);
-    if (!fallbackId) {
+    const fallbackUser = await resolveFallbackUserId(admin, target.id, preferredFallback);
+    if (!fallbackUser) {
       return jsonResp(
         { error: 'Cannot delete the last remaining active owner in database' },
         409
       );
     }
+    const fallbackId = fallbackUser.id;
+    const brainOwnerFilter = cleanTargetEmail
+      ? `or=(user_id.eq.${encodeURIComponent(id)},owner_email.eq.${encodeURIComponent(cleanTargetEmail)})`
+      : `user_id=eq.${encodeURIComponent(id)}`;
 
     await Promise.all([
       supaReq(admin, `/rest/v1/catalog_items?owner_id=eq.${encodeURIComponent(id)}`, {
@@ -550,46 +590,43 @@ export async function DELETE(req) {
       supaReq(admin, `/rest/v1/shares?grantee_type=eq.user&grantee_id=eq.${encodeURIComponent(id)}`, {
         method: 'DELETE',
       }),
-      supaReq(admin, `/rest/v1/personal_tasks?user_id=eq.${encodeURIComponent(id)}`, {
-        method: 'DELETE',
-      }).catch(() => null),
-      supaReq(admin, `/rest/v1/personal_notes?user_id=eq.${encodeURIComponent(id)}`, {
-        method: 'DELETE',
-      }).catch(() => null),
-      supaReq(admin, `/rest/v1/user_brain_state?user_id=eq.${encodeURIComponent(id)}`, {
-        method: 'DELETE',
-      }).catch(() => null),
+      supaReq(admin, `/rest/v1/personal_tasks?${brainOwnerFilter}`, { method: 'DELETE' }).catch(() => null),
+      supaReq(admin, `/rest/v1/personal_notes?${brainOwnerFilter}`, { method: 'DELETE' }).catch(() => null),
+      supaReq(admin, `/rest/v1/personal_resources?${brainOwnerFilter}`, { method: 'DELETE' }).catch(() => null),
+      supaReq(admin, `/rest/v1/user_brain_state?${brainOwnerFilter}`, { method: 'DELETE' }).catch(() => null),
     ]);
+
+    if (cleanTargetEmail) {
+      await reassignSharedCatalogOwnership(admin, cleanTargetEmail, fallbackUser);
+      await supaReq(
+        admin,
+        `/rest/v1/shared_collections?tier=eq.personal&owner_email=eq.${encodeURIComponent(cleanTargetEmail)}`,
+        { method: 'DELETE' }
+      ).catch(() => null);
+    }
 
     await supaReq(admin, `/rest/v1/users?id=eq.${encodeURIComponent(id)}`, {
       method: 'DELETE',
     });
 
-    // Remove deleted user email from access_policy.allowedEmails so deleted users cannot re-enter via whitelist
     let updatedPolicy = null;
-    if (target.email) {
+    if (cleanTargetEmail && auth.caller.role === 'super_admin') {
       try {
         const curPolicy = await fetchServerAccessPolicy(admin, { force: true });
-        const cleanTarget = String(target.email).trim().toLowerCase();
-        if (curPolicy.allowedEmails.includes(cleanTarget)) {
+        if (curPolicy.allowedEmails.includes(cleanTargetEmail)) {
           updatedPolicy = await saveServerAccessPolicy(
             admin,
-            { ...curPolicy, allowedEmails: curPolicy.allowedEmails.filter((e) => e !== cleanTarget) },
+            { ...curPolicy, allowedEmails: curPolicy.allowedEmails.filter((e) => e !== cleanTargetEmail) },
             auth.caller.email
           );
         }
-      } catch (e) {
-        // Non-fatal
-      }
+      } catch {}
     }
 
     if (target.auth_uid && UUID_RE.test(target.auth_uid)) {
       await fetch(`${admin.url}/auth/v1/admin/users/${encodeURIComponent(target.auth_uid)}`, {
         method: 'DELETE',
-        headers: {
-          apikey: admin.serviceKey,
-          Authorization: `Bearer ${admin.serviceKey}`,
-        },
+        headers: admin.headers,
       }).catch(() => null);
     }
 
@@ -607,7 +644,7 @@ export async function DELETE(req) {
       }),
     }).catch(() => null);
 
-    const payload = await fetchDirectoryPayload(admin);
+    const payload = await fetchDirectoryPayload(admin, true);
     return jsonResp({
       ok: true,
       deletedId: id,
@@ -616,6 +653,6 @@ export async function DELETE(req) {
       ...payload,
     });
   } catch (err) {
-    return jsonResp({ error: err.message || 'Failed to delete user' }, 500);
+    return safeServerError(err, 'users/DELETE', 500);
   }
 }

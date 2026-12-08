@@ -375,7 +375,7 @@ export function Assembly3DView({
           <div className="a3d-actions">
             ${onRead &&
             assembly.docId &&
-            html`<button className="btn pri sm" onClick=${() => onRead(assembly.docId)}>
+            html`<button className="btn p sm" onClick=${() => onRead(assembly.docId)}>
               <${Ic} n="openx" s=${13} /> Open Standard (#${assembly.docId})
             </button>`}
             <button className="btn sm" onClick=${copyRevitType}>

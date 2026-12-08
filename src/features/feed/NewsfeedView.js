@@ -1,27 +1,20 @@
-import { createPortal } from 'react-dom';
 import { html, Fragment, useState, useMemo, useEffect, useRef } from '../../lib/react.js';
 import { DC, ST, TY, TODAY, can, isDocType } from '../../config/constants.js';
 import { db } from '../../lib/db.js';
 import { fmt } from '../../utils/format.js';
 import { plain } from '../../utils/markdown.js';
+import { safeUrl } from '../../utils/sanitizeCore.js';
 import { Ic, DatumMark } from '../../components/Icon.js';
 import { Avatar, Pill } from '../../components/Badge.js';
-import { ActionMenuButton, Select } from '../../components/Select.js';
-import { BENTO_STAT_PHOTO, BENTO_WIDE_PHOTO, NEWS_CATEGORIES } from '../../data/newsPosts.js';
-import {
-  cleanCaptionMarker,
-  extractQuoteBlockData,
-  groupSequentialBlocks,
-  isQuestionHeadingNode,
-  isWebflowQuoteGraphic,
-  parseListFeatureItems,
-  parseNewsMarkdownBlocks,
-  resolveMediaUrl,
-} from '../../utils/newsMarkdown.js';
+import { ActionMenuButton } from '../../components/Select.js';
+import { NEWS_CATEGORIES } from '../../config/newsCategories.js';
+import { resolveMediaUrl } from '../../utils/newsMarkdown.js';
+import { ArticleBlocksView, parseArticleBlocks } from './ArticleBlocksView.js';
+
+export { ArticleBlocksView, parseArticleBlocks };
 
 const STORAGE_META_KEY = 'kb2-news-meta-v1';
 const PAGE_SIZE = 9;
-const REACTION_EMOJIS = ['🔥', '👏', '💡', '❤️'];
 
 const CAT_BY_ID = new Map(NEWS_CATEGORIES.map((c) => [c.id, c]));
 
@@ -51,7 +44,7 @@ function findCleanBackdrop(post, imgs = {}) {
 
 function resolveHeroBackdrop(post, imgs = {}) {
   const hit = findCleanBackdrop(post, imgs);
-  return hit.src || resolveMediaUrl((post && post.cover) || '', imgs) || BENTO_WIDE_PHOTO;
+  return hit.src || resolveMediaUrl((post && post.cover) || '', imgs) || '';
 }
 
 function parseReadMinutes(readTime) {
@@ -109,843 +102,6 @@ function getDocDiffInfo(doc) {
   };
 }
 
-function serializeAnswerPara(node) {
-  const innerTxt = (node.textContent || '').replace(/\u200d|\u00a0/g, ' ').trim();
-  if (!innerTxt && !node.querySelector('img, iframe, a')) return '';
-  const trimmedChildNodes = Array.from(node.childNodes).filter(
-    (n) => !(n.nodeType === 3 && !n.textContent.replace(/\u200d|\u00a0/g, '').trim())
-  );
-  const clone = node.cloneNode(true);
-  if (
-    trimmedChildNodes.length === 1 &&
-    trimmedChildNodes[0].nodeType === 1 &&
-    /^(em|i)$/i.test(trimmedChildNodes[0].tagName) &&
-    !(innerTxt.length < 60 && /^[-–—]/.test(innerTxt))
-  ) {
-    const onlyEm = Array.from(clone.children).find((c) => /^(em|i)$/i.test(c.tagName));
-    if (onlyEm) clone.innerHTML = onlyEm.innerHTML;
-  }
-  clone.querySelectorAll &&
-    clone.querySelectorAll('a').forEach((a) => {
-      const href = a.getAttribute('href') || '';
-      if (/^https?:/i.test(href) || /^mailto:/i.test(href)) {
-        a.setAttribute('target', '_blank');
-        a.setAttribute('rel', 'noopener noreferrer');
-      }
-    });
-  return clone.outerHTML || '';
-}
-
-export function parseArticleBlocks(htmlStr = '', opts = {}) {
-  const mdBody = String((opts && opts.bodyMarkdown) || '').trim();
-  const imgs = (opts && opts.imgs) || {};
-  if (mdBody) {
-    return parseNewsMarkdownBlocks(mdBody, imgs);
-  }
-  const raw = String(htmlStr || '').trim();
-  if (!raw) return [];
-  if (!/<[a-z][\s\S]*>/i.test(raw)) {
-    return parseNewsMarkdownBlocks(raw, imgs);
-  }
-  if (typeof DOMParser === 'undefined') {
-    return [{ type: 'html', html: raw }];
-  }
-
-  const doc = new DOMParser().parseFromString(raw, 'text/html');
-  const rawBlocks = [];
-  let htmlBuf = [];
-  let pendingCommentPhoto = '';
-
-  const flushProse = () => {
-    const joined = htmlBuf.join('').trim();
-    htmlBuf = [];
-    if (joined) rawBlocks.push({ type: 'prose', html: joined });
-  };
-
-  const flushPendingPhotoIfUnused = () => {
-    if (pendingCommentPhoto) {
-      rawBlocks.push({ type: 'image', src: pendingCommentPhoto, caption: '' });
-      pendingCommentPhoto = '';
-    }
-  };
-
-  const children = Array.from(doc.body.childNodes);
-  for (let i = 0; i < children.length; i++) {
-    const node = children[i];
-    if (node.nodeType === 3) {
-      const txt = node.textContent.replace(/\u200d|\u00a0/g, ' ').trim();
-      if (txt) {
-        flushPendingPhotoIfUnused();
-        htmlBuf.push(`<p>${txt}</p>`);
-      }
-      continue;
-    }
-    if (node.nodeType !== 1) continue;
-    const tag = node.tagName.toLowerCase();
-
-    if (tag === 'figure') {
-      const iframe = node.querySelector('iframe');
-      if (iframe && iframe.getAttribute('src')) {
-        flushProse();
-        flushPendingPhotoIfUnused();
-        rawBlocks.push({
-          type: 'video',
-          embedUrl: iframe.getAttribute('src'),
-          title: iframe.getAttribute('title') || 'Video',
-        });
-        continue;
-      }
-
-      const img = node.querySelector('img');
-      if (img && img.getAttribute('src')) {
-        const src = img.getAttribute('src');
-        if (isWebflowQuoteGraphic(src)) continue;
-
-        const capEl = node.querySelector('figcaption');
-        const capText = capEl ? (capEl.textContent || '').trim() : '';
-
-        if (/\[comment-photo[^\]]*\]/i.test(capText)) {
-          flushProse();
-          flushPendingPhotoIfUnused();
-          pendingCommentPhoto = src;
-          continue;
-        }
-
-        const slideMatch = capText.match(/\[(slide-[^\]]+)\]/i);
-        if (slideMatch) {
-          flushProse();
-          flushPendingPhotoIfUnused();
-          const groupKey = slideMatch[1].toLowerCase();
-          const caption = cleanCaptionMarker(capText);
-          const prev = rawBlocks[rawBlocks.length - 1];
-          if (prev && prev.type === 'carousel' && prev.group === groupKey) {
-            prev.slides.push({ src, caption });
-          } else {
-            rawBlocks.push({
-              type: 'carousel',
-              group: groupKey,
-              slides: [{ src, caption }],
-            });
-          }
-          continue;
-        }
-
-        if (/\[video\]/i.test(capText) || node.getAttribute('data-video-url')) {
-          flushProse();
-          flushPendingPhotoIfUnused();
-          const capLink = capEl && capEl.querySelector('a');
-          const urlFromText = (capText.match(/https?:\/\/\S+/) || [])[0] || '';
-          const videoUrl = node.getAttribute('data-video-url') || (capLink && capLink.getAttribute('href')) || urlFromText;
-          let caption = cleanCaptionMarker(capText);
-          if (videoUrl) caption = caption.replace(videoUrl, '').replace(/^\s*\|\s*/, '').trim();
-          rawBlocks.push({ type: 'videoLink', url: videoUrl, poster: src, caption });
-          continue;
-        }
-
-        flushProse();
-        flushPendingPhotoIfUnused();
-        rawBlocks.push({
-          type: 'image',
-          src,
-          caption: cleanCaptionMarker(capText),
-        });
-        continue;
-      }
-    }
-
-    if (tag === 'blockquote') {
-      flushProse();
-      const qBlock = extractQuoteBlockData(node, pendingCommentPhoto);
-      pendingCommentPhoto = '';
-      rawBlocks.push(qBlock);
-      continue;
-    }
-
-    if (tag === 'ul') {
-      const feat = parseListFeatureItems(node);
-      if (feat) {
-        flushProse();
-        flushPendingPhotoIfUnused();
-        rawBlocks.push(feat);
-        continue;
-      }
-    }
-
-    const headInfo = isQuestionHeadingNode(node);
-    if (headInfo) {
-      flushProse();
-      flushPendingPhotoIfUnused();
-      if (headInfo.isQuestion) {
-        const paras = [];
-        let j = i + 1;
-        while (j < children.length) {
-          const nxt = children[j];
-          if (nxt.nodeType === 3) {
-            const nt = nxt.nodeValue.replace(/\u200d|\u00a0/g, ' ').trim();
-            if (nt) paras.push(`<p>${nt}</p>`);
-            j++;
-            continue;
-          }
-          if (nxt.nodeType !== 1) {
-            j++;
-            continue;
-          }
-          const nTag = nxt.tagName.toLowerCase();
-          if (nTag !== 'p' || isQuestionHeadingNode(nxt)) break;
-          const pHtml = serializeAnswerPara(nxt);
-          if (pHtml) paras.push(pHtml);
-          j++;
-        }
-        if (paras.length) {
-          const bodyHtml = paras.join('');
-          rawBlocks.push({
-            type: 'qa',
-            question: headInfo.text,
-            paragraphs: paras,
-            plainLength: bodyHtml.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().length,
-            bodyHtml,
-          });
-          i = j - 1;
-          continue;
-        }
-      }
-      rawBlocks.push({
-        type: 'heading',
-        level: headInfo.level,
-        text: headInfo.text,
-        html: headInfo.text,
-        isQuestion: false,
-      });
-      continue;
-    }
-
-    if (tag === 'p') {
-      const pHtml = serializeAnswerPara(node);
-      if (pHtml) {
-        flushPendingPhotoIfUnused();
-        htmlBuf.push(pHtml);
-      }
-      continue;
-    }
-
-    flushPendingPhotoIfUnused();
-    htmlBuf.push(node.outerHTML || '');
-  }
-
-  flushPendingPhotoIfUnused();
-  flushProse();
-
-  return groupSequentialBlocks(rawBlocks);
-}
-
-function ArticleCarousel({ slides = [] }) {
-  const [idx, setIdx] = useState(0);
-  if (!slides.length) return null;
-  const safeIdx = Math.max(0, Math.min(idx, slides.length - 1));
-  const cur = slides[safeIdx];
-  const step = (delta) => setIdx((i) => (i + delta + slides.length) % slides.length);
-
-  return html`<div className="nf-carousel" role="region" aria-label="Article image gallery">
-    <div className="nf-car-stage">
-      <img src=${cur.src} alt=${cur.caption || `Slide ${safeIdx + 1} of ${slides.length}`} loading="lazy" />
-      ${slides.length > 1 &&
-      html`<button
-        type="button"
-        className="nf-car-nav prev"
-        aria-label="Previous slide"
-        onClick=${() => step(-1)}
-      >
-        <${Ic} n="chev" s=${16} />
-      </button>`}
-      ${slides.length > 1 &&
-      html`<button
-        type="button"
-        className="nf-car-nav next"
-        aria-label="Next slide"
-        onClick=${() => step(1)}
-      >
-        <${Ic} n="chev" s=${16} />
-      </button>`}
-      <span className="nf-car-cnt">${safeIdx + 1} / ${slides.length}</span>
-    </div>
-    ${(cur.caption || slides.length > 1) &&
-    html`<div className="nf-car-foot">
-      ${cur.caption ? html`<span className="nf-car-cap">${cur.caption}</span>` : html`<span className="nf-car-cap">Project gallery</span>`}
-      ${slides.length > 1 &&
-      slides.length <= 16 &&
-      html`<div className="nf-car-dots" role="tablist" aria-label="Select slide">
-        ${slides.map(
-          (_, sIdx) => html`<button
-            key=${sIdx}
-            type="button"
-            className=${'nf-car-dot' + (sIdx === safeIdx ? ' on' : '')}
-            aria-label=${`Slide ${sIdx + 1}`}
-            aria-selected=${sIdx === safeIdx}
-            onClick=${() => setIdx(sIdx)}
-          />`
-        )}
-      </div>`}
-    </div>`}
-  </div>`;
-}
-
-function QuoteCard({ q, usersByName }) {
-  const [expanded, setExpanded] = useState(false);
-  const paras = Array.isArray(q.paragraphs) && q.paragraphs.length ? q.paragraphs : [q.bodyHtml || ''];
-  const isLong = paras.length > 2 || (q.plainLength || 0) > 420;
-  const shownHtml = isLong && !expanded ? paras.slice(0, 2).join('') : q.bodyHtml || paras.join('');
-  const authorUser = usersByName && q.authorName ? usersByName.get(q.authorName) || null : null;
-
-  return html`<article className=${'nf-quote-card is-' + (q.variant || 'basic')}>
-    <div className="nf-quote-head">
-      ${q.photoSrc
-        ? html`<div className="nf-quote-photo">
-            <img src=${q.photoSrc} alt=${q.authorName || 'Teammate'} loading="lazy" />
-          </div>`
-        : html`<${Avatar} user=${authorUser} name=${q.authorName || 'Planit Team'} size="sm" />`}
-      <div className="nf-quote-meta">
-        <strong>${q.authorName || 'Team Perspective'}</strong>
-        <span>${q.authorRole || (q.authorName ? 'Teammate' : 'Editorial highlight')}</span>
-      </div>
-      <span className="nf-quote-mark" aria-hidden="true">“</span>
-    </div>
-
-    <div
-      className=${'nf-quote-prose' + (isLong && !expanded && paras.length <= 2 ? ' is-clamped' : '')}
-      dangerouslySetInnerHTML=${{ __html: shownHtml }}
-    />
-
-    ${isLong &&
-    html`<button
-      type="button"
-      className="nf-quote-more"
-      aria-expanded=${expanded}
-      onClick=${() => setExpanded((v) => !v)}
-    >
-      ${expanded ? 'Show less ▴' : 'Read full note ▾'}
-    </button>`}
-  </article>`;
-}
-
-function QaCard({ qa }) {
-  const [expanded, setExpanded] = useState(false);
-  const paras = Array.isArray(qa.paragraphs) && qa.paragraphs.length ? qa.paragraphs : [qa.bodyHtml || ''];
-  const isLong = paras.length > 2 || (qa.plainLength || 0) > 520;
-  const shownHtml = isLong && !expanded ? paras.slice(0, 2).join('') : qa.bodyHtml || paras.join('');
-
-  return html`<article className="nf-qa-card">
-    <div className="nf-qa-head">
-      <span className="nf-qa-badge">${qa.index ? `Q${qa.index}` : 'Q'}</span>
-      <h4 className="nf-qa-title">${qa.question}</h4>
-    </div>
-
-    <div
-      className=${'nf-qa-body' + (isLong && !expanded && paras.length <= 2 ? ' is-clamped' : '')}
-      dangerouslySetInnerHTML=${{ __html: shownHtml }}
-    />
-
-    ${isLong &&
-    html`<button
-      type="button"
-      className="nf-quote-more"
-      aria-expanded=${expanded}
-      onClick=${() => setExpanded((v) => !v)}
-    >
-      ${expanded ? 'Show less ▴' : 'Read full answer ▾'}
-    </button>`}
-  </article>`;
-}
-
-export function ArticleBlocksView({ htmlStr = '', bodyMarkdown = '', imgs = {}, usersByName }) {
-  const blocks = useMemo(
-    () => parseArticleBlocks(htmlStr, { bodyMarkdown, imgs }),
-    [htmlStr, bodyMarkdown, imgs]
-  );
-  return html`<div className="nf-article-blocks">
-    ${blocks.map((blk, bIdx) => {
-      if (blk.type === 'carousel') {
-        return html`<${ArticleCarousel} key=${`car-${bIdx}`} slides=${blk.slides} />`;
-      }
-      if (blk.type === 'qa') {
-        return html`<${QaCard} key=${`qa-${bIdx}`} qa=${blk} />`;
-      }
-      if (blk.type === 'section') {
-        return html`<section key=${`sec-${bIdx}`} className="nf-section-card">
-          ${blk.heading &&
-          html`<div className="nf-section-head">
-            ${blk.index > 0 && html`<span className="nf-section-num">${String(blk.index).padStart(2, '0')}</span>`}
-            <h3 className="nf-section-title">${blk.heading}</h3>
-          </div>`}
-          <div className="nf-section-body" dangerouslySetInnerHTML=${{ __html: blk.bodyHtml }} />
-        </section>`;
-      }
-      if (blk.type === 'callout') {
-        const title = blk.variant === 'tip' ? 'Tip' : blk.variant === 'warn' ? 'Warning' : 'Note';
-        return html`<div key=${`cal-${bIdx}`} className=${'nf-callout-card is-' + (blk.variant || 'note')}>
-          <b>${title}</b>
-          <div dangerouslySetInnerHTML=${{ __html: blk.bodyHtml }} />
-        </div>`;
-      }
-      if (blk.type === 'featureList') {
-        return html`<div key=${`fl-${bIdx}`} className="nf-feature-grid">
-          ${blk.items.map(
-            (it, fIdx) => html`<div key=${fIdx} className="nf-feature-card">
-              <span className="nf-feature-dot" aria-hidden="true" />
-              <div className="nf-feature-copy">
-                ${it.title && html`<strong>${it.title}</strong>`}
-                ${it.bodyHtml && html`<span dangerouslySetInnerHTML=${{ __html: it.bodyHtml }} />`}
-              </div>
-            </div>`
-          )}
-        </div>`;
-      }
-      if (blk.type === 'quoteGroup') {
-        return html`<div key=${`qg-${bIdx}`} className="nf-quote-grid">
-          ${blk.quotes.map((q, qIdx) => html`<${QuoteCard} key=${qIdx} q=${q} usersByName=${usersByName} />`)}
-        </div>`;
-      }
-      if (blk.type === 'quote') {
-        return html`<${QuoteCard} key=${`q-${bIdx}`} q=${blk} usersByName=${usersByName} />`;
-      }
-      if (blk.type === 'video') {
-        return html`<div key=${`vid-${bIdx}`} className="nf-video-wrap">
-          <iframe
-            src=${blk.embedUrl}
-            title=${blk.title || 'Embedded video'}
-            allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-            allowFullScreen
-          />
-        </div>`;
-      }
-      if (blk.type === 'videoLink') {
-        return html`<a
-          key=${`vdl-${bIdx}`}
-          className="nf-video-poster"
-          href=${blk.url || '#'}
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          <img src=${blk.poster} alt=${blk.caption || 'Watch video'} loading="lazy" />
-          <span className="nf-video-play">
-            <span className="nf-play-tri" />
-            <span>Watch video ↗</span>
-          </span>
-          ${blk.caption && html`<span className="nf-video-cap">${blk.caption}</span>`}
-        </a>`;
-      }
-      if (blk.type === 'image') {
-        const resolved = resolveMediaUrl(blk.src, imgs);
-        if (!resolved) return null;
-        return html`<figure key=${`img-${bIdx}`} className="nf-figure">
-          <img src=${resolved} alt=${blk.caption || 'Article image'} loading="lazy" />
-          ${blk.caption && html`<figcaption>${blk.caption}</figcaption>`}
-        </figure>`;
-      }
-      return html`<div key=${`html-${bIdx}`} className="nf-prose" dangerouslySetInnerHTML=${{ __html: blk.html }} />`;
-    })}
-  </div>`;
-}
-
-function ArticleReaderModal({
-  post,
-  allPosts = [],
-  docById,
-  usersByName,
-  imgs = {},
-  reactionState = { counts: {}, mine: [] },
-  isSaved = false,
-  comments = [],
-  isGuest = false,
-  canEdit = false,
-  onToggleReact,
-  onToggleSave,
-  onAddComment,
-  onOpenDoc,
-  onInspectDoc,
-  onSaveToNote,
-  onSaveToTask,
-  onEditPost,
-  onDeletePost,
-  onSelectPost,
-  onClose,
-}) {
-  const [draftComment, setDraftComment] = useState('');
-  const [confirmDel, setConfirmDel] = useState(false);
-  const [moreOpen, setMoreOpen] = useState(false);
-  const [showStickyTitle, setShowStickyTitle] = useState(false);
-  const [scrollPct, setScrollPct] = useState(0);
-  const scrollRef = useRef(null);
-  const moreRef = useRef(null);
-
-  useEffect(() => {
-    setConfirmDel(false);
-    setMoreOpen(false);
-    setShowStickyTitle(false);
-    setDraftComment('');
-    setScrollPct(0);
-    if (scrollRef.current) scrollRef.current.scrollTop = 0;
-  }, [post?.id]);
-
-  useEffect(() => {
-    if (!moreOpen) return undefined;
-    const onDocDown = (e) => {
-      if (moreRef.current && !moreRef.current.contains(e.target)) {
-        setMoreOpen(false);
-        setConfirmDel(false);
-      }
-    };
-    document.addEventListener('mousedown', onDocDown);
-    return () => document.removeEventListener('mousedown', onDocDown);
-  }, [moreOpen]);
-
-  useEffect(() => {
-    if (!post) return undefined;
-    const onKey = (e) => {
-      if (e.key === 'Escape') {
-        e.stopPropagation();
-        e.preventDefault();
-        if (moreOpen) {
-          setMoreOpen(false);
-          setConfirmDel(false);
-        } else {
-          onClose && onClose();
-        }
-      }
-    };
-    document.addEventListener('keydown', onKey, true);
-    return () => document.removeEventListener('keydown', onKey, true);
-  }, [post?.id, moreOpen, onClose]);
-
-  const linkedDocs = useMemo(() => {
-    if (!post || !Array.isArray(post.linkedDocIds)) return [];
-    return post.linkedDocIds.map((id) => docById.get(Number(id))).filter(Boolean);
-  }, [post, docById]);
-
-  const relatedPosts = useMemo(() => {
-    if (!post) return [];
-    return allPosts
-      .filter((p) => p.id !== post.id && p.category === post.category)
-      .slice(0, 3);
-  }, [post, allPosts]);
-
-  if (!post || typeof document === 'undefined') return null;
-  const cat = CAT_BY_ID.get(post.category) || NEWS_CATEGORIES[3];
-  const authorObj = usersByName.get(post.author) || null;
-  const hasMoreActions = Boolean((!isGuest && (onSaveToNote || onSaveToTask)) || (canEdit && (onEditPost || onDeletePost)));
-
-  const handleReaderScroll = (e) => {
-    const el = e.currentTarget;
-    setShowStickyTitle(el.scrollTop > 120);
-    const max = el.scrollHeight - el.clientHeight;
-    if (max <= 0) {
-      setScrollPct(0);
-      return;
-    }
-    setScrollPct(Math.min(100, Math.max(0, Math.round((el.scrollTop / max) * 100))));
-  };
-
-  return createPortal(
-    html`<div
-      className="nf-reader-ov"
-      role="dialog"
-      aria-modal="true"
-      aria-label=${post.title}
-      onClick=${(e) => {
-        if (e.target === e.currentTarget) onClose && onClose();
-      }}
-    >
-      <article className="nf-reader-sheet">
-        <div className="nf-reader-topbar">
-          <div className="nf-topbar-l">
-            <button
-              type="button"
-              className="nf-topbar-back"
-              aria-label="Close article"
-              title="Close (Esc)"
-              onClick=${onClose}
-            >
-              <${Ic} n="chev" s=${15} />
-              <span>Back</span>
-            </button>
-            <span className=${'nf-topbar-title' + (showStickyTitle ? ' is-visible' : '')}>${post.title}</span>
-          </div>
-
-          <div className="nf-topbar-acts">
-            ${!isGuest &&
-            html`<button
-              type="button"
-              className=${'nf-topbar-btn' + (isSaved ? ' on' : '')}
-              aria-label=${isSaved ? 'Remove bookmark' : 'Bookmark article'}
-              onClick=${() => onToggleSave && onToggleSave(post.id)}
-            >
-              <${Ic} n="star" s=${13} f=${isSaved} />
-              <span>${isSaved ? 'Saved' : 'Save'}</span>
-            </button>`}
-            ${hasMoreActions &&
-            html`<div className="nf-more-wrap" ref=${moreRef}>
-              <button
-                type="button"
-                className="nf-topbar-ico"
-                aria-label="More actions"
-                title="More actions"
-                aria-expanded=${moreOpen}
-                aria-haspopup="menu"
-                onClick=${() => {
-                  setMoreOpen((v) => !v);
-                  setConfirmDel(false);
-                }}
-              >
-                <${Ic} n="more" s=${15} />
-              </button>
-              ${moreOpen &&
-              html`<div className="nf-more-pop" role="menu">
-                ${!isGuest &&
-                onSaveToNote &&
-                html`<button
-                  type="button"
-                  role="menuitem"
-                  className="nf-more-item"
-                  onClick=${() => {
-                    setMoreOpen(false);
-                    setConfirmDel(false);
-                    onSaveToNote(post);
-                  }}
-                >
-                  <${Ic} n="note" s=${14} />
-                  <span>Add to Notes</span>
-                </button>`}
-                ${!isGuest &&
-                onSaveToTask &&
-                html`<button
-                  type="button"
-                  role="menuitem"
-                  className="nf-more-item"
-                  onClick=${() => {
-                    setMoreOpen(false);
-                    setConfirmDel(false);
-                    onSaveToTask(post);
-                  }}
-                >
-                  <${Ic} n="check" s=${14} />
-                  <span>Create Task</span>
-                </button>`}
-                ${!isGuest &&
-                (onSaveToNote || onSaveToTask) &&
-                canEdit &&
-                (onEditPost || onDeletePost) &&
-                html`<div className="nf-more-sep" role="separator" />`}
-                ${canEdit &&
-                onEditPost &&
-                html`<button
-                  type="button"
-                  role="menuitem"
-                  className="nf-more-item"
-                  onClick=${() => {
-                    setMoreOpen(false);
-                    setConfirmDel(false);
-                    onEditPost(post);
-                  }}
-                >
-                  <${Ic} n="pencil" s=${14} />
-                  <span>Edit post</span>
-                </button>`}
-                ${canEdit &&
-                onDeletePost &&
-                html`<button
-                  type="button"
-                  role="menuitem"
-                  className=${'nf-more-item ' + (confirmDel ? 'is-confirm' : 'is-danger')}
-                  onClick=${() => {
-                    if (confirmDel) {
-                      setMoreOpen(false);
-                      setConfirmDel(false);
-                      onDeletePost(post.id);
-                      onClose && onClose();
-                    } else {
-                      setConfirmDel(true);
-                    }
-                  }}
-                >
-                  <${Ic} n="trash" s=${14} />
-                  <span>${confirmDel ? 'Confirm delete' : 'Delete post'}</span>
-                </button>`}
-              </div>`}
-            </div>`}
-          </div>
-
-          <div className="nf-reader-progress" aria-hidden="true">
-            <span style=${{ width: `${scrollPct}%`, background: cat.color || 'var(--blue)' }} />
-          </div>
-        </div>
-
-        <div ref=${scrollRef} className="nf-reader-scroll" onScroll=${handleReaderScroll}>
-          <div className="nf-reader-body">
-            <header className="nf-reader-head">
-              <div className="nf-reader-eyebrow">
-                <span className="nf-cat-pill" style=${{ '--cc': cat.color }}>${cat.label}</span>
-                ${post.status === 'Draft' && html`<span className="pill" style=${{ '--c': '#ff9f0a' }}>Draft</span>`}
-                <span>${post.date ? fmt(post.date) : ''}${post.readTime ? ` • ${post.readTime} read` : ''}</span>
-              </div>
-              <h1>${post.title || 'Untitled post'}</h1>
-              ${post.summary && html`<p className="nf-reader-lead">${post.summary}</p>`}
-              <div className="nf-reader-byline">
-                <${Avatar} user=${authorObj} name=${post.author || 'Planit Team'} size="sm" />
-                <span><strong>${post.author || 'Planit Team'}</strong></span>
-                <span>·</span>
-                <span>${post.dept || 'VDC'}${post.project && post.project !== 'General' ? ` · ${post.project}` : ''}</span>
-              </div>
-            </header>
-
-            ${(() => {
-              const postCover = resolveMediaUrl(post.cover, imgs);
-              return postCover
-                ? html`<figure className="nf-reader-cover-frame">
-                    <img src=${postCover} alt=${post.title} />
-                  </figure>`
-                : null;
-            })()}
-
-            <div className="nf-reader-measure">
-              ${post.codeSnippet &&
-              html`<div className="nf-code-box">
-                <code>${post.codeSnippet}</code>
-              </div>`}
-
-              <${ArticleBlocksView}
-                htmlStr=${post.bodyHtml || ''}
-                bodyMarkdown=${post.body || ''}
-                imgs=${imgs}
-                usersByName=${usersByName}
-              />
-
-              ${linkedDocs.length > 0 &&
-              html`<section className="nf-connected-sec" aria-label="Connected Standards in Datum">
-                <div className="nf-sec-lbl">Connected in Datum</div>
-                <div className="nf-connected-grid">
-                  ${linkedDocs.map(
-                    (d) => html`<div key=${d.id} className="nf-conn-card" style=${{ '--c': DC[d.disc] || '#0a84ff' }}>
-                      <div className="nf-conn-top">
-                        <span className="nf-conn-disc">${d.disc}</span>
-                        <${Pill} s=${d.status} />
-                      </div>
-                      <div className="nf-conn-title">${d.title}</div>
-                      <div className="nf-conn-acts">
-                        <button
-                          type="button"
-                          className="btn sm p"
-                          onClick=${() => {
-                            onClose && onClose();
-                            onOpenDoc && onOpenDoc(d.id);
-                          }}
-                        >
-                          Open Standard ↗
-                        </button>
-                        ${onInspectDoc &&
-                        html`<button
-                          type="button"
-                          className="kspace-mini-btn"
-                          onClick=${() => onInspectDoc(d.id)}
-                        >
-                          Inspect
-                        </button>`}
-                      </div>
-                    </div>`
-                  )}
-                </div>
-              </section>`}
-
-              <section className="nf-engage-sec" aria-label="Reactions and Comments">
-                <div className="nf-react-row">
-                  ${REACTION_EMOJIS.map((em) => {
-                    const cnt = (reactionState.counts && reactionState.counts[em]) || 0;
-                    const active = Array.isArray(reactionState.mine) && reactionState.mine.includes(em);
-                    return html`<button
-                      key=${em}
-                      type="button"
-                      className=${'nf-react-btn' + (active ? ' on' : '')}
-                      onClick=${() => onToggleReact && onToggleReact(post.id, em)}
-                    >
-                      <span>${em}</span>
-                      ${cnt > 0 && html`<small>${cnt}</small>`}
-                    </button>`;
-                  })}
-                </div>
-
-                <div className="nf-comments">
-                  <div className="nf-sec-lbl">Discussion (${comments.length})</div>
-                  ${comments.length > 0 &&
-                  html`<div className="nf-comment-list">
-                    ${comments.map(
-                      (c) => html`<div key=${c.id} className="nf-comment-item">
-                        <${Avatar} user=${usersByName.get(c.by)} name=${c.by} size="sm" />
-                        <div className="nf-comment-body">
-                          <div className="nf-comment-head">
-                            <b>${c.by}</b>
-                            <small>${fmt(c.at)}</small>
-                          </div>
-                          <p>${c.text}</p>
-                        </div>
-                      </div>`
-                    )}
-                  </div>`}
-
-                  ${!isGuest &&
-                  onAddComment &&
-                  html`<form
-                    className="nf-comment-form"
-                    onSubmit=${(e) => {
-                      e.preventDefault();
-                      const clean = draftComment.trim();
-                      if (!clean) return;
-                      onAddComment(post.id, clean);
-                      setDraftComment('');
-                    }}
-                  >
-                    <input
-                      type="text"
-                      value=${draftComment}
-                      placeholder="Share a takeaway, question, or project note…"
-                      onChange=${(e) => setDraftComment(e.target.value)}
-                    />
-                    <button type="submit" className="btn sm p" disabled=${!draftComment.trim()}>
-                      Comment
-                    </button>
-                  </form>`}
-                </div>
-              </section>
-
-              ${relatedPosts.length > 0 &&
-              html`<section className="nf-related-sec">
-                <div className="nf-sec-lbl">More in ${cat.label}</div>
-                <div className="nf-related-grid">
-                  ${relatedPosts.map((rp) => {
-                    const rpCover = resolveMediaUrl(rp.cover, imgs);
-                    return html`<button
-                      key=${rp.id}
-                      type="button"
-                      className="nf-rel-card"
-                      onClick=${() => onSelectPost && onSelectPost(rp)}
-                    >
-                      ${rpCover
-                        ? html`<img src=${rpCover} alt=${rp.title} loading="lazy" />`
-                        : html`<div className="nf-rel-fallback" style=${{ '--cc': cat.color }}><${DatumMark} s=${18} /></div>`}
-                      <div className="nf-rel-info">
-                        <b>${rp.title}</b>
-                        <small>${rp.date ? fmt(rp.date) : ''} · ${rp.readTime || '2 min'}</small>
-                      </div>
-                    </button>`;
-                  })}
-                </div>
-              </section>`}
-            </div>
-          </div>
-        </div>
-      </article>
-    </div>`,
-    document.body
-  );
-}
-
 export function NewsfeedView({
   docs = [],
   scriptLinks = [],
@@ -983,7 +139,6 @@ export function NewsfeedView({
   const [sortBy, setSortBy] = useState('newest'); // 'newest' | 'featured' | 'readtime'
   const [feedQuery, setFeedQuery] = useState('');
   const [page, setPage] = useState(1);
-  const [readingPostId, setReadingPostId] = useState(null);
   const [expandedDiffIds, setExpandedDiffIds] = useState(() => new Set());
   const [copiedCodeId, setCopiedCodeId] = useState(null);
   const gridTopRef = useRef(null);
@@ -1045,7 +200,7 @@ export function NewsfeedView({
         id: `pulse-doc-${doc.id}`,
         feedType: 'standard-release',
         date: doc.upd || TODAY,
-        author: diff.latestBy || doc.author || 'Planit Team',
+        author: diff.latestBy || doc.author || 'Datum Team',
         disc: doc.disc || 'VDC',
         project: doc.tags && doc.tags[0] ? doc.tags[0] : 'General',
         title: doc.title,
@@ -1105,34 +260,7 @@ export function NewsfeedView({
     return Boolean(obj && obj.newsSeedKey && legacySavedSet.has(obj.newsSeedKey));
   };
 
-  const getReactionState = (post) => {
-    const entry = (metaState.reactions && metaState.reactions[post.id]) || null;
-    if (entry) return entry;
-    const seedCounts = post.featured ? { '🔥': 4, '👏': 3 } : {};
-    return { counts: seedCounts, mine: [] };
-  };
-
-  const toggleReact = (postId, emoji) => {
-    setMetaState((prev) => {
-      const reactions = { ...(prev.reactions || {}) };
-      const seedPost = allNewsPosts.find((p) => p.id === postId);
-      const base = reactions[postId] || {
-        counts: seedPost && seedPost.featured ? { '🔥': 4, '👏': 3 } : {},
-        mine: [],
-      };
-      const mine = new Set(base.mine || []);
-      const counts = { ...(base.counts || {}) };
-      if (mine.has(emoji)) {
-        mine.delete(emoji);
-        counts[emoji] = Math.max(0, (counts[emoji] || 1) - 1);
-      } else {
-        mine.add(emoji);
-        counts[emoji] = (counts[emoji] || 0) + 1;
-      }
-      reactions[postId] = { counts, mine: [...mine] };
-      return { ...prev, reactions };
-    });
-  };
+  const canCreateOrEdit = !isGuest && can.createDraft(role);
 
   const toggleSavePost = (postId) => {
     if (onToggleFav && Number.isFinite(Number(postId))) {
@@ -1146,16 +274,10 @@ export function NewsfeedView({
     }
   };
 
-  const addPostComment = (postId, text) => {
-    setMetaState((prev) => {
-      const comments = { ...(prev.comments || {}) };
-      const list = Array.isArray(comments[postId]) ? comments[postId] : [];
-      comments[postId] = [
-        ...list,
-        { id: `nc-${Date.now().toString(36)}`, by: userName || 'Team', at: TODAY, text },
-      ];
-      return { ...prev, comments };
-    });
+  const openStory = (post) => {
+    if (!post) return;
+    if (onOpenDoc) onOpenDoc(post.id);
+    else if (onEditNewsPost) onEditNewsPost(post);
   };
 
   const qTrim = String(feedQuery || externalQuery || '').trim();
@@ -1267,13 +389,6 @@ export function NewsfeedView({
   const visibleGridStories = gridStories.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
   const pageNumbers = useMemo(() => getPageNumbers(safePage, totalPages), [safePage, totalPages]);
 
-  const readingPost = useMemo(
-    () => (readingPostId ? allNewsPosts.find((p) => p.id === readingPostId) || null : null),
-    [readingPostId, allNewsPosts]
-  );
-
-  const canCreateOrEdit = !isGuest && can.createDraft(role);
-
   const goToPage = (nextPage) => {
     const clamped = Math.max(1, Math.min(nextPage, totalPages));
     setPage(clamped);
@@ -1290,44 +405,6 @@ export function NewsfeedView({
     setCopiedCodeId(id);
     setTimeout(() => setCopiedCodeId((cur) => (cur === id ? null : cur)), 1600);
     flash && flash('Copied to clipboard');
-  };
-
-  const savePostToNote = (post) => {
-    if (isGuest) return;
-    const linkedIds = Array.isArray(post.linkedDocIds) ? post.linkedDocIds : [];
-    const payload = {
-      mode: 'note',
-      doc: linkedIds[0] ? docById.get(Number(linkedIds[0])) || null : null,
-      note: {
-        title: post.title,
-        body: `${post.summary || ''}\n\n— ${post.author || 'Planit Team'} (${post.date || TODAY})`,
-        project: post.project && post.project !== 'General' ? post.project : 'General',
-        isPinned: false,
-        linkedItemIds: linkedIds,
-      },
-    };
-    if (onOpenBrainSheet) onOpenBrainSheet(payload);
-    else if (onSaveToNote) onSaveToNote(payload.note);
-  };
-
-  const savePostToTask = (post) => {
-    if (isGuest) return;
-    const linkedIds = Array.isArray(post.linkedDocIds) ? post.linkedDocIds : [];
-    const firstDoc = linkedIds[0] ? docById.get(Number(linkedIds[0])) || null : null;
-    const payload = {
-      mode: 'task',
-      doc: firstDoc,
-      task: {
-        title: `Follow up: ${String(post.title || '').slice(0, 72)}`,
-        notes: `${post.summary || ''}`.slice(0, 500),
-        project: post.project && post.project !== 'General' ? post.project : 'General',
-        dueDate: TODAY,
-        linkedItemId: firstDoc ? firstDoc.id : null,
-        linkedItemTitle: firstDoc ? firstDoc.title : '',
-      },
-    };
-    if (onOpenBrainSheet) onOpenBrainSheet(payload);
-    else if (onSaveToTask) onSaveToTask(payload.task);
   };
 
   const toggleDiffExpand = (id) => {
@@ -1351,9 +428,9 @@ export function NewsfeedView({
       tabIndex="0"
       onClick=${(e) => {
         if (e.target.closest('button')) return;
-        setReadingPostId(p.id);
+        openStory(p);
       }}
-      onKeyDown=${(e) => e.key === 'Enter' && setReadingPostId(p.id)}
+      onKeyDown=${(e) => e.key === 'Enter' && openStory(p)}
     >
       <div className="nf-story-media" style=${{ '--cc': p.accentColor || cat.color }}>
         ${coverSrc
@@ -1429,7 +506,7 @@ export function NewsfeedView({
       ? 'Live standard revisions, Revit automation releases, and team activity.'
       : authorFilter
       ? `${gridStories.length} published ${gridStories.length === 1 ? 'story' : 'stories'} by ${authorFilter} · Click again to reset.`
-      : 'Behind-the-scenes project case studies, BIM engineering workflows, and team stories from across Planit.';
+      : 'Behind-the-scenes project case studies, BIM engineering workflows, and team stories from across your workspace.';
 
   return html`<div className="nf-shell datum-page">
     <header className="datum-page-head">
@@ -1516,13 +593,15 @@ export function NewsfeedView({
         tabIndex="0"
         onClick=${(e) => {
           if (e.target.closest('button')) return;
-          setReadingPostId(p.id);
+          openStory(p);
         }}
         onKeyDown=${(e) => {
-          if (e.key === 'Enter' && !e.target.closest('button')) setReadingPostId(p.id);
+          if (e.key === 'Enter' && !e.target.closest('button')) openStory(p);
         }}
       >
-            <img key=${p.id} className="nf-hero-img nf-hero-slide-in" src=${backdropSrc} alt=${p.title} />
+        ${backdropSrc
+          ? html`<img key=${p.id} className="nf-hero-img nf-hero-slide-in" src=${backdropSrc} alt=${p.title} />`
+          : html`<div className="nf-hero-img nf-hero-fallback" style=${{ '--cc': p.accentColor || cat.color }} aria-hidden="true" />`}
         <div className="nf-hero-shade" aria-hidden="true" />
 
         ${!isGuest &&
@@ -1670,7 +749,7 @@ export function NewsfeedView({
                         </div>
                         <span className="nf-cat-pill" style=${{ '--cc': cat.color }}>${cat.label}</span>
                       </div>
-                      <h3 onClick=${() => setReadingPostId(p.id)}>${p.title}</h3>
+                      <h3 onClick=${() => openStory(p)}>${p.title}</h3>
                       <p>${p.summary}</p>
                       ${p.codeSnippet &&
                       html`<div className="nf-snippet-row">
@@ -1743,7 +822,7 @@ export function NewsfeedView({
                           </div>`}
                           ${latestComment &&
                           html`<div className="nf-pulse-cmt">
-                            <b>${latestComment.by || 'Team'}:</b> ${latestComment.txt || latestComment.text || ''}
+                            <b>${latestComment.by || 'Team'}:</b> ${latestComment.t || latestComment.txt || latestComment.text || ''}
                           </div>`}
                         </div>
                         ${previewImg &&
@@ -1891,7 +970,8 @@ export function NewsfeedView({
 
           <section className="nf-bottom-bento" aria-label="Editorial highlights">
             <div className="nf-bento-col">
-              <div className="nf-bento-dark">
+              ${canCreateOrEdit &&
+              html`<div className="nf-bento-dark">
                 <div className="nf-bento-ico">
                   <${Ic} n="pencil" s=${16} />
                 </div>
@@ -1900,18 +980,12 @@ export function NewsfeedView({
                 <button
                   type="button"
                   className="nf-bento-cta"
-                  onClick=${() => {
-                    if (canCreateOrEdit && onCreateNewsPost) {
-                      onCreateNewsPost();
-                    } else if (gridTopRef.current && gridTopRef.current.scrollIntoView) {
-                      gridTopRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
-                    }
-                  }}
+                  onClick=${() => onCreateNewsPost && onCreateNewsPost()}
                 >
                   <span>Write a Story</span>
                   <span aria-hidden="true">→</span>
                 </button>
-              </div>
+              </div>`}
 
               <div
                 className="nf-bento-stat"
@@ -1923,7 +997,6 @@ export function NewsfeedView({
                 }}
                 onKeyDown=${(e) => e.key === 'Enter' && setCatTab('all')}
               >
-                <img src=${BENTO_STAT_PHOTO} alt="" loading="lazy" />
                 <div className="nf-bento-stat-shade" aria-hidden="true" />
                 <div className="nf-bento-stat-in">
                   <span>Published Stories & Case Studies</span>
@@ -1933,7 +1006,6 @@ export function NewsfeedView({
             </div>
 
             <div className="nf-bento-wide">
-              <img src=${BENTO_WIDE_PHOTO} alt="" loading="lazy" />
               <div className="nf-bento-wide-shade" aria-hidden="true" />
               <div className="nf-bento-wide-in">
                 <h3>Behind the Project — how our teams coordinate and deliver landmark buildings</h3>
@@ -1954,34 +1026,5 @@ export function NewsfeedView({
             </div>
           </section>
         </section>`}
-
-    <${ArticleReaderModal}
-      post=${readingPost}
-      allPosts=${allNewsPosts}
-      docById=${docById}
-      usersByName=${usersByName}
-      imgs=${imgs}
-      reactionState=${readingPost ? getReactionState(readingPost) : undefined}
-      isSaved=${readingPost ? isPostSaved(readingPost) : false}
-      comments=${readingPost ? (metaState.comments && metaState.comments[readingPost.id]) || [] : []}
-      isGuest=${isGuest}
-      canEdit=${Boolean(
-        readingPost && !isGuest && can.edit(role, readingPost, null, userName)
-      )}
-      onToggleReact=${toggleReact}
-      onToggleSave=${toggleSavePost}
-      onAddComment=${addPostComment}
-      onOpenDoc=${onOpenDoc}
-      onInspectDoc=${onInspectDoc}
-      onSaveToNote=${savePostToNote}
-      onSaveToTask=${savePostToTask}
-      onEditPost=${(p) => {
-        setReadingPostId(null);
-        onEditNewsPost && onEditNewsPost(p);
-      }}
-      onDeletePost=${(id) => onDeleteNewsPost && onDeleteNewsPost(id)}
-      onSelectPost=${(rp) => setReadingPostId(rp.id)}
-      onClose=${() => setReadingPostId(null)}
-    />
   </div>`;
 }

@@ -1,4 +1,5 @@
-import { authenticateEdgeRequest, getSupabaseAdmin } from '../../../lib/edgeAuth.js';
+import { authenticateEdgeRequest, getSupabaseAdmin, safeServerError } from '../../../lib/edgeAuth.js';
+import { safeUrl } from '../../../utils/sanitizeCore.js';
 
 export const runtime = 'edge';
 
@@ -15,7 +16,7 @@ function sanitizeLinks(arr) {
     .filter((x) => x && x.u)
     .slice(0, 30)
     .map((x) => ({
-      u: String(x.u || '').trim().slice(0, 1200),
+      u: safeUrl(String(x.u || '').trim().slice(0, 1200), { allowMailto: false, allowUtk: true }),
       l: String(x.l || '').trim().slice(0, 120),
     }))
     .filter((x) => x.u);
@@ -261,7 +262,7 @@ export async function GET(req) {
     if (!tasksRes.ok || !notesRes.ok || !stateRes.ok) {
       return jsonResp(
         {
-          error: 'Failed to load Second Brain snapshot from Supabase',
+          error: 'Failed to load Tasks & Notes data',
           statuses: [tasksRes.status, notesRes.status, stateRes.status],
         },
         502
@@ -490,8 +491,8 @@ export async function POST(req) {
     if (action === 'resource_upsert') {
       const r = body.resource || {};
       const title = String(r.title || '').trim();
-      const rawUrl = String(r.url || '').trim().slice(0, 1200);
-      const rawNotes = String(r.notes || r.snippet || '').slice(0, 1500000);
+      const rawUrl = safeUrl(String(r.url || '').trim().slice(0, 1200), { allowMailto: false, allowUtk: true });
+      const rawNotes = String(r.notes || r.snippet || '').slice(0, 250_000);
       if (!title && !rawUrl && !rawNotes.trim()) {
         return jsonResp({ error: 'Resource title or URL is required' }, 400);
       }
@@ -644,6 +645,6 @@ export async function POST(req) {
 
     return jsonResp({ error: `Unknown action: ${action}` }, 400);
   } catch (e) {
-    return jsonResp({ error: 'Second Brain request failed' }, 500);
+    return safeServerError(e, 'brain/POST', 500);
   }
 }

@@ -1,7 +1,7 @@
 import { ls } from '../utils/storage.js';
 
-const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://knxyslvecmjhvlgapoyl.supabase.co';
-const SUPABASE_ANON = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || 'sb_publishable_XQFm2PK27ZDiEMOz3BQe7A_7KuqHNnt';
+const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
+const SUPABASE_ANON = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '';
 
 export const isSupabaseConfigured = Boolean(SUPABASE_URL && SUPABASE_ANON);
 
@@ -9,7 +9,7 @@ export const CATALOG_LIST_COLUMNS =
   'id,item_class,type,title,summary,target_url,category_id,owner_id,status,visibility,stage,discipline,is_required_reading,review_cycle_days,last_verified_at,updated_at';
 
 const LIST_CACHE_TTL_MS = 60_000;
-const SAVE_DEBOUNCE_MS = 200;
+const SAVE_DEBOUNCE_MS = 500;
 const MEDIA_IDB_NAME = 'kb2-media-idb';
 const MEDIA_IDB_STORE = 'images';
 const IMG_LOCALSTORAGE_INLINE_LIMIT = 2048;
@@ -20,9 +20,7 @@ const pendingSaves = new Map();
 const saveTimers = new Map();
 
 function getStoredSupabaseJwt() {
-  const s = ls.get('kb2-auth-session');
-  const tok = s && typeof s.token === 'string' ? s.token : '';
-  return tok && tok !== 'local-dev-session' && tok !== 'local-fallback-token' ? tok : '';
+  return '';
 }
 
 function notifyIfAccessDenied(status, data) {
@@ -175,9 +173,16 @@ function flushKey(key) {
 }
 
 if (typeof window !== 'undefined') {
-  window.addEventListener('beforeunload', () => {
+  const flushAll = () => {
     for (const key of [...pendingSaves.keys()]) flushKey(key);
-  });
+  };
+  window.addEventListener('beforeunload', flushAll);
+  window.addEventListener('pagehide', flushAll);
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') flushAll();
+    });
+  }
 }
 
 /**
@@ -274,38 +279,28 @@ export const db = {
     return raw;
   },
 
-  async uploadImage(id, dataUrl, { userJwt } = {}) {
+  async uploadImage(id, dataUrl) {
     if (!id || !dataUrl) return dataUrl || '';
-    if (/^https?:\/\//i.test(dataUrl)) return dataUrl;
+    if (/^https?:\/\//i.test(dataUrl) || dataUrl.startsWith('/api/upload?')) return dataUrl;
 
     await idbPutImage(id, dataUrl);
 
-    if (isSupabaseConfigured && typeof dataUrl === 'string' && dataUrl.startsWith('data:image/')) {
-      const parsed = dataUrlToBlob(dataUrl);
-      const bearer = userJwt || getStoredSupabaseJwt() || (SUPABASE_ANON.startsWith('eyJ') ? SUPABASE_ANON : '');
-      if (parsed && bearer) {
-        const objectPath = `articles/${encodeURIComponent(id)}.${parsed.ext}`;
-        try {
-          const res = await fetch(`${SUPABASE_URL}/storage/v1/object/attachments/${objectPath}`, {
-            method: 'POST',
-            headers: {
-              apikey: SUPABASE_ANON,
-              Authorization: `Bearer ${bearer}`,
-              'Content-Type': parsed.mime,
-              'Cache-Control': 'public, max-age=31536000, immutable',
-              'x-upsert': 'true',
-            },
-            body: parsed.blob,
-          });
-          if (res.ok) {
-            const publicUrl = `${SUPABASE_URL}/storage/v1/object/public/attachments/${objectPath}`;
-            await idbPutImage(id, publicUrl);
-            return publicUrl;
+    if (typeof window !== 'undefined' && typeof dataUrl === 'string' && dataUrl.startsWith('data:image/')) {
+      try {
+        const res = await fetch('/api/upload', {
+          method: 'POST',
+          headers: db.directory.headersFor(),
+          credentials: 'same-origin',
+          body: JSON.stringify({ id, dataUrl }),
+        });
+        if (res.ok) {
+          const out = await res.json().catch(() => null);
+          if (out && out.url) {
+            await idbPutImage(id, out.url);
+            return out.url;
           }
-        } catch (e) {
-          // Network or CORS fallback: IndexedDB copy remains available
         }
-      }
+      } catch {}
     }
     return dataUrl;
   },
@@ -360,31 +355,31 @@ export const db = {
       const cleanEmail = db.brain.normalizeEmail(email);
       if (!cleanEmail) return { tasks: [], notes: [], resources: [], state: null };
       return {
-        tasks: ls.get(`kb2-tasks:${cleanEmail}`) || [],
-        notes: ls.get(`kb2-privnotes:${cleanEmail}`) || [],
-        resources: ls.get(`kb2-privres:${cleanEmail}`) || [],
-        state: ls.get(`kb2-brain-state:${cleanEmail}`) || null,
+        tasks: db.load(`kb2-tasks:${cleanEmail}`, []) || [],
+        notes: db.load(`kb2-privnotes:${cleanEmail}`, []) || [],
+        resources: db.load(`kb2-privres:${cleanEmail}`, []) || [],
+        state: db.load(`kb2-brain-state:${cleanEmail}`, null) || null,
       };
     },
 
     saveLocalTasks(email, tasks) {
       const cleanEmail = db.brain.normalizeEmail(email);
-      if (cleanEmail) ls.set(`kb2-tasks:${cleanEmail}`, Array.isArray(tasks) ? tasks : []);
+      if (cleanEmail) db.save(`kb2-tasks:${cleanEmail}`, Array.isArray(tasks) ? tasks : []);
     },
 
     saveLocalNotes(email, notes) {
       const cleanEmail = db.brain.normalizeEmail(email);
-      if (cleanEmail) ls.set(`kb2-privnotes:${cleanEmail}`, Array.isArray(notes) ? notes : []);
+      if (cleanEmail) db.save(`kb2-privnotes:${cleanEmail}`, Array.isArray(notes) ? notes : []);
     },
 
     saveLocalResources(email, resources) {
       const cleanEmail = db.brain.normalizeEmail(email);
-      if (cleanEmail) ls.set(`kb2-privres:${cleanEmail}`, Array.isArray(resources) ? resources : []);
+      if (cleanEmail) db.save(`kb2-privres:${cleanEmail}`, Array.isArray(resources) ? resources : []);
     },
 
     saveLocalState(email, state) {
       const cleanEmail = db.brain.normalizeEmail(email);
-      if (cleanEmail && state) ls.set(`kb2-brain-state:${cleanEmail}`, state);
+      if (cleanEmail && state) db.save(`kb2-brain-state:${cleanEmail}`, state);
     },
 
     async fetchSnapshot(email) {
@@ -393,6 +388,7 @@ export const db = {
       const res = await fetch(`/api/brain?email=${encodeURIComponent(cleanEmail)}`, {
         method: 'GET',
         headers: db.brain.headersFor(cleanEmail),
+        credentials: 'same-origin',
         cache: 'no-store',
       });
       if (!res.ok) {
@@ -408,12 +404,15 @@ export const db = {
       return data;
     },
 
-    async postAction(email, body) {
+    async postAction(email, body, opts = {}) {
       const cleanEmail = db.brain.normalizeEmail(email);
+      const payloadStr = JSON.stringify({ ...body, ownerEmail: cleanEmail });
       const res = await fetch('/api/brain', {
         method: 'POST',
         headers: db.brain.headersFor(cleanEmail),
-        body: JSON.stringify({ ...body, ownerEmail: cleanEmail }),
+        credentials: 'same-origin',
+        keepalive: Boolean(opts?.keepalive && payloadStr.length < 60000),
+        body: payloadStr,
       });
       if (!res.ok) {
         let msg = `Brain sync failed (${res.status})`;
@@ -451,18 +450,21 @@ export const db = {
       return db.brain.postAction(email, { action: 'resource_delete', id });
     },
 
-    syncState(email, state) {
-      return db.brain.postAction(email, { action: 'state_sync', state });
+    syncState(email, state, opts = {}) {
+      return db.brain.postAction(email, { action: 'state_sync', state }, opts);
     },
   },
 
   workspace: {
-    async request(method, body = null, email = '') {
+    async request(method, body = null, email = '', opts = {}) {
+      const payloadStr = body ? JSON.stringify(body) : null;
       const res = await fetch('/api/workspace', {
         method,
         headers: db.directory.headersFor(email),
+        credentials: 'same-origin',
         cache: 'no-store',
-        ...(body ? { body: JSON.stringify(body) } : {}),
+        keepalive: Boolean(opts?.keepalive && payloadStr && payloadStr.length < 60000),
+        ...(payloadStr ? { body: payloadStr } : {}),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
@@ -488,8 +490,8 @@ export const db = {
       return db.workspace.request('POST', { action: 'seed_if_empty', ...payload }, email);
     },
 
-    upsertItem(item, mode = 'save', email = '') {
-      return db.workspace.request('POST', { action: 'item_upsert', item, mode }, email);
+    upsertItem(item, mode = 'save', email = '', opts = {}) {
+      return db.workspace.request('POST', { action: 'item_upsert', item, mode }, email, opts);
     },
 
     addComment(itemId, comment, email = '') {
@@ -508,8 +510,8 @@ export const db = {
       return db.workspace.request('POST', { action: 'collection_delete', id }, email);
     },
 
-    syncMeta(key, data, email = '') {
-      return db.workspace.request('POST', { action: 'meta_sync', key, data }, email);
+    syncMeta(key, data, email = '', opts = {}) {
+      return db.workspace.request('POST', { action: 'meta_sync', key, data }, email, opts);
     },
   },
 
@@ -517,12 +519,8 @@ export const db = {
     headersFor(email) {
       const s = ls.get('kb2-auth-session');
       const cleanEmail = String(email || (s && s.claims && s.claims.email) || '').trim().toLowerCase();
-      const tok = getStoredSupabaseJwt();
-      const supaTok = s && typeof s.supaToken === 'string' ? s.supaToken : '';
       const headers = { 'Content-Type': 'application/json' };
       if (cleanEmail) headers['x-datum-user-email'] = cleanEmail;
-      if (tok) headers.Authorization = `Bearer ${tok}`;
-      if (supaTok) headers['x-datum-supa-token'] = supaTok;
       return headers;
     },
 
@@ -530,6 +528,7 @@ export const db = {
       const res = await fetch('/api/users', {
         method,
         headers: db.directory.headersFor(email),
+        credentials: 'same-origin',
         cache: 'no-store',
         ...(body ? { body: JSON.stringify(body) } : {}),
       });

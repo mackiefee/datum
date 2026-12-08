@@ -1,9 +1,10 @@
 'use client';
 
+import dynamic from 'next/dynamic';
 import { html, Fragment, useState, useMemo, useEffect, useRef } from './lib/react.js';
 import { TODAY, KB, ST, TY, STG, DISC, DC, RD, ROLES, can, normRole, isDocType, isNewsType, isResType } from './config/constants.js';
 import { TREE, buildFlat, sub, byId } from './data/spaces.js';
-import { IMG0, GUIDE, SEED, USERS, SEED_TEAMS } from './data/seed.js';
+import { IMG0, SEED_TEAM_DESCS } from './data/mediaMap.js';
 import { db } from './lib/db.js';
 import { edgeClient } from './lib/edgeClient.js';
 import { DEFAULT_ACCESS_POLICY, normalizeAccessPolicy, getUserAiMode, AI_MODES } from './lib/accessPolicy.js';
@@ -28,26 +29,28 @@ import {
   createPendingChatTurn,
   resolvePendingChatTurn,
 } from './utils/chats.js';
-import { docxImport } from './utils/docx.js';
 import { Ic, DatumMark } from './components/Icon.js';
 import { FilterPopover, SortPopover, ViewModeSwitch, UserSwitcher } from './components/Select.js';
 import { Node } from './components/SpaceTree.js';
 import { Pal } from './components/CommandPalette.js';
-import { Drawer } from './components/ResourceDrawer.js';
-import { RevitLinkModal, parseRevitLinkUrl } from './components/RevitLinkModal.js';
-import { LoginView } from './components/LoginView.js';
-import { CategoryModal } from './components/CategoryModal.js';
-import { Reader } from './features/reader/Reader.js';
-import { RevitTypeView } from './features/revitType/RevitTypeView.js';
-import { NamingStudioView } from './features/naming/NamingStudioView.js';
+import { parseRevitLinkUrl } from './utils/revitLink.js';
 import { KnowledgeSpaceView } from './features/space/KnowledgeSpaceView.js';
-import { AdminView } from './features/admin/AdminView.js';
-import { TeamView } from './features/team/TeamView.js';
-import { QuickCaptureModal } from './components/QuickCaptureModal.js';
-import { PlannerManageSheet } from './components/PlannerManageSheet.js';
 import { normalizePlannerPrefs, isDoneStatus, getFirstActiveStatus } from './utils/planner.js';
-import { estimateReadTime, extractLinkedDocIds, mergeSeedNewsIntoRes } from './utils/newsMarkdown.js';
+import { estimateReadTime, extractLinkedDocIds } from './utils/newsMarkdown.js';
 import { plain } from './utils/markdown.js';
+
+const viewLoading = () => html`<div className="datum-lazy-loading" aria-busy="true">Loading…</div>`;
+const Drawer = dynamic(() => import('./components/ResourceDrawer.js').then((m) => m.Drawer), { ssr: false });
+const RevitLinkModal = dynamic(() => import('./components/RevitLinkModal.js').then((m) => m.RevitLinkModal), { ssr: false });
+const LoginView = dynamic(() => import('./components/LoginView.js').then((m) => m.LoginView), { ssr: false, loading: viewLoading });
+const CategoryModal = dynamic(() => import('./components/CategoryModal.js').then((m) => m.CategoryModal), { ssr: false });
+const Reader = dynamic(() => import('./features/reader/Reader.js').then((m) => m.Reader), { ssr: false, loading: viewLoading });
+const RevitTypeView = dynamic(() => import('./features/revitType/RevitTypeView.js').then((m) => m.RevitTypeView), { ssr: false, loading: viewLoading });
+const NamingStudioView = dynamic(() => import('./features/naming/NamingStudioView.js').then((m) => m.NamingStudioView), { ssr: false, loading: viewLoading });
+const AdminView = dynamic(() => import('./features/admin/AdminView.js').then((m) => m.AdminView), { ssr: false, loading: viewLoading });
+const TeamView = dynamic(() => import('./features/team/TeamView.js').then((m) => m.TeamView), { ssr: false, loading: viewLoading });
+const QuickCaptureModal = dynamic(() => import('./components/QuickCaptureModal.js').then((m) => m.QuickCaptureModal), { ssr: false });
+const PlannerManageSheet = dynamic(() => import('./components/PlannerManageSheet.js').then((m) => m.PlannerManageSheet), { ssr: false });
 
 const DATASET_VER = "c10-interior-v3";
 const RESET_KEYS_ON_CUTOVER = [
@@ -67,42 +70,39 @@ function ensureDatasetVersion() {
   } catch (e) {}
 }
 
-export function App() {
+export function App(props = {}) {
+  const { initialSession = null, initialPolicy = null, freshSignIn = false, onSessionRevoked = null } = props || {};
   ensureDatasetVersion();
-  const [authSession, setAuthSession] = useState(() => loadStoredSession());
+  const [authSession, setAuthSession] = useState(() => initialSession || loadStoredSession());
   const hasInitialInternalSession = Boolean(authSession && normRole(authSession?.claims?.role) !== "Guest" && authSession?.claims?.provider !== "guest");
-  const [accessPolicy, setAccessPolicy] = useState(() => normalizeAccessPolicy(DEFAULT_ACCESS_POLICY));
+  const [accessPolicy, setAccessPolicy] = useState(() => normalizeAccessPolicy(initialPolicy || DEFAULT_ACCESS_POLICY));
   const [loginError, setLoginError] = useState("");
+  const didMountPersistRef = useRef(false);
   const [deletedNewsKeys, setDeletedNewsKeys] = useState(() => db.load("kb2-deleted-news-seeds", []) || []);
   const deletedNewsRef = useRef(deletedNewsKeys);
   deletedNewsRef.current = deletedNewsKeys;
   useEffect(() => {
+    if (!didMountPersistRef.current) return;
     db.save("kb2-deleted-news-seeds", deletedNewsKeys);
   }, [deletedNewsKeys]);
   const [res, setRes] = useState(() => {
     if (!hasInitialInternalSession) return [];
     const a = db.load("kb2-res", null);
-    let list = !a || !Array.isArray(a) || !a.length ? [GUIDE, ...SEED] : a.some((x) => x.id === 100) ? a : [GUIDE, ...a];
-    // Non-destructively ensure newly added standard naming doc (#137) is available in existing sessions
-    const seed137 = SEED.find((x) => x.id === 137);
-    if (seed137 && !list.some((x) => x.id === 137)) {
-      list = [...list, seed137];
-    }
-    return mergeSeedNewsIntoRes(list, {
-      legacyOverrides: db.load("kb2-news-posts-v2", null),
-      deletedNewsKeys: db.load("kb2-deleted-news-seeds", []) || [],
-    });
+    return Array.isArray(a) && a.length > 0 ? a : [];
   });
   const [tree, setTree] = useState(() => (hasInitialInternalSession ? db.load("kb2-tree", null) || TREE : []));
   const [users, setUsers] = useState(() => {
     if (!hasInitialInternalSession) return [];
     const saved = db.load("kb2-users", null);
-    if (!saved || !Array.isArray(saved) || saved.length === 0) return USERS;
-    return saved;
+    return Array.isArray(saved) && saved.length > 0 ? saved : [];
   });
   const [directorySyncState, setDirectorySyncState] = useState("synced");
   const [adminTabSeed, setAdminTabSeed] = useState("gov");
-  const [teams, setTeams] = useState(() => (hasInitialInternalSession ? db.load("kb2-teams", null) || SEED_TEAMS : []));
+  const [teams, setTeams] = useState(() => {
+    if (!hasInitialInternalSession) return [];
+    const saved = db.load("kb2-teams", null);
+    return Array.isArray(saved) && saved.length > 0 ? saved : [];
+  });
   const [activeUserId, setActiveUserId] = useState(() => (hasInitialInternalSession ? db.load("kb2-uid", "u1") : ""));
   const [catModal, setCatModal] = useState(null);
   const [shares, setShares] = useState(() => (hasInitialInternalSession ? db.load("kb2-shares", null) || [] : []));
@@ -119,7 +119,7 @@ export function App() {
     return Array.isArray(saved) ? saved : [];
   });
   const newsProjects = useMemo(() => {
-    const set = new Set(["General", "C10_INTERIOR"]);
+    const set = new Set(["General"]);
     (res || []).forEach((x) => {
       if (x && x.project && x.project !== "General") set.add(x.project);
     });
@@ -135,6 +135,8 @@ export function App() {
   const [revitTypeCtx, setRevitTypeCtx] = useState(null);
   const [namingTypeSeed, setNamingTypeSeed] = useState("");
   const [revitLinkCtx, setRevitLinkCtx] = useState(null);
+  const [pendingRevitAuthCb, setPendingRevitAuthCb] = useState(null);
+  const [revitAuthBusy, setRevitAuthBusy] = useState(false);
   const closeRevitLink = () => {
     setRevitLinkCtx(null);
     if (typeof window !== "undefined") {
@@ -154,6 +156,8 @@ export function App() {
     if (savedTheme === "dark" || savedTheme === "light") {
       document.documentElement.dataset.theme = savedTheme;
     }
+  }, []);
+  useEffect(() => {
     if (!kbDisplayLoaded.current) {
       kbDisplayLoaded.current = true;
       const saved = db.load("kb2-display-v2", "space");
@@ -191,11 +195,11 @@ export function App() {
   const [sort, setSort] = useState("new");
   const [toast, setToast] = useState(null);
 
-  useEffect(() => { if (authSession && normRole(authSession?.claims?.role) !== "Guest") db.save("kb2-res", res); }, [res, authSession]);
-  useEffect(() => { if (authSession && normRole(authSession?.claims?.role) !== "Guest") db.save("kb2-tree", tree); }, [tree, authSession]);
-  useEffect(() => { if (authSession && normRole(authSession?.claims?.role) !== "Guest") db.save("kb2-users", users); }, [users, authSession]);
-  useEffect(() => { if (authSession && normRole(authSession?.claims?.role) !== "Guest") db.save("kb2-teams", teams); }, [teams, authSession]);
-  useEffect(() => { if (authSession) db.save("kb2-uid", activeUserId); }, [activeUserId, authSession]);
+  useEffect(() => { if (didMountPersistRef.current && authSession && normRole(authSession?.claims?.role) !== "Guest") db.save("kb2-res", res); }, [res, authSession]);
+  useEffect(() => { if (didMountPersistRef.current && authSession && normRole(authSession?.claims?.role) !== "Guest") db.save("kb2-tree", tree); }, [tree, authSession]);
+  useEffect(() => { if (didMountPersistRef.current && authSession && normRole(authSession?.claims?.role) !== "Guest") db.save("kb2-users", users); }, [users, authSession]);
+  useEffect(() => { if (didMountPersistRef.current && authSession && normRole(authSession?.claims?.role) !== "Guest") db.save("kb2-teams", teams); }, [teams, authSession]);
+  useEffect(() => { if (didMountPersistRef.current && authSession) db.save("kb2-uid", activeUserId); }, [activeUserId, authSession]);
   const signedInRef = useRef(null);
   const readerBridgeRef = useRef(null);
   const omniRectRef = useRef(null);
@@ -212,6 +216,7 @@ export function App() {
       setTree([]);
       const formatted = formatLoginError(reason, code);
       setLoginError(formatted.message);
+      if (onSessionRevoked) onSessionRevoked(formatted.message);
     };
 
     const onRevokedEvent = (ev) => {
@@ -223,29 +228,33 @@ export function App() {
       window.addEventListener("datum:access-revoked", onRevokedEvent);
     }
 
-    consumeSupabaseOAuthHash().then((out) => {
-      if (!alive) return;
-      if (out && out.ok && out.session && signedInRef.current) {
-        signedInRef.current(out.session);
-      } else if (out && out.error) {
-        revokeToLogin(out.error, out.code || "");
-      } else {
-        const stored = loadStoredSession();
-        if (stored) {
-          verifyStoredSessionWithServer(stored).then((ver) => {
-            if (!alive) return;
-            if (ver && ver.ok && ver.session) {
-              setAuthSession(ver.session);
-              if (ver.policy) {
-                setAccessPolicy((prev) => normalizeAccessPolicy({ ...prev, ...ver.policy }));
+    if (freshSignIn && initialSession && signedInRef.current) {
+      signedInRef.current(initialSession, { fromShell: true });
+    } else if (!initialSession) {
+      consumeSupabaseOAuthHash().then((out) => {
+        if (!alive) return;
+        if (out && out.ok && out.session && signedInRef.current) {
+          signedInRef.current(out.session);
+        } else if (out && out.error) {
+          revokeToLogin(out.error, out.code || "");
+        } else {
+          const stored = loadStoredSession();
+          if (stored) {
+            verifyStoredSessionWithServer(stored).then((ver) => {
+              if (!alive) return;
+              if (ver && ver.ok && ver.session) {
+                setAuthSession(ver.session);
+                if (ver.policy) {
+                  setAccessPolicy((prev) => normalizeAccessPolicy({ ...prev, ...ver.policy }));
+                }
+              } else if (ver && !ver.ok) {
+                revokeToLogin(ver.error || ver.reason || "Session revoked or blocked by whitelist policy.");
               }
-            } else if (ver && !ver.ok) {
-              revokeToLogin(ver.error || ver.reason || "Session revoked or blocked by whitelist policy.");
-            }
-          });
+            });
+          }
         }
-      }
-    });
+      });
+    }
     return () => {
       alive = false;
       if (typeof window !== "undefined") {
@@ -264,61 +273,85 @@ export function App() {
         window.sessionStorage.removeItem("datum-revit-oauth-started");
         sp.delete("revit_auth_cb");
         const cleanQs = sp.toString();
-        window.history.replaceState(null, "", window.location.pathname + (cleanQs ? "?" + cleanQs : "") + (window.location.hash || ""));
+        window.history.replaceState(
+          null,
+          "",
+          window.location.pathname + (cleanQs ? "?" + cleanQs : "") + (window.location.hash || "")
+        );
       }
       const cbUrl = window.sessionStorage.getItem("datum-revit-auth-cb");
-      if (!cbUrl) return;
-      if (authSession && authSession.claims && authSession.claims.email) {
-        window.sessionStorage.removeItem("datum-revit-auth-cb");
-        window.sessionStorage.removeItem("datum-revit-oauth-started");
-        const email = authSession.claims.email;
-        const name = authSession.claims.name || email.split("@")[0];
-        const role = authSession.claims.role || "Member";
-        fetch("/api/revit/auth", {
-          method: "POST",
-          headers: db.directory.headersFor(email),
-          body: JSON.stringify({ email }),
-        })
-          .then((r) => r.json().then((d) => ({ ok: r.ok, d })).catch(() => ({ ok: false, d: null })))
-          .catch(() => ({ ok: false, d: null }))
-          .then((out) => {
-            if (!out || !out.ok || !out.d || !out.d.token) {
-              setToast((out && out.d && out.d.error) || "Revit authentication blocked by workspace policy");
-              return;
-            }
-            const u = out.d.user || {};
-            const qs = new URLSearchParams({
-              token: out.d.token,
-              email: u.email || email,
-              name: u.name || name,
-              avatar: u.avatar || authSession.claims.avatar || "",
-              role: u.role || role,
-            });
-            window.location.replace(`${cbUrl}?${qs.toString()}`);
-          });
-      } else if (
-        !(window.location.hash || "").includes("access_token=") &&
-        !window.sessionStorage.getItem("datum-revit-oauth-started")
-      ) {
-        window.sessionStorage.setItem("datum-revit-oauth-started", "1");
-        startSupabaseGoogleOAuth();
+      if (cbUrl && /^http:\/\/(127\.0\.0\.1|localhost):\d+\/cb$/i.test(cbUrl)) {
+        setPendingRevitAuthCb(cbUrl);
+      } else {
+        setPendingRevitAuthCb(null);
       }
     } catch (e) {}
   }, [authSession]);
-  useEffect(() => { if (authSession && normRole(authSession?.claims?.role) !== "Guest") db.save("kb2-shares", shares); }, [shares, authSession]);
-  useEffect(() => { if (authSession && normRole(authSession?.claims?.role) !== "Guest") db.save("kb2-acts", activities); }, [activities, authSession]);
-  useEffect(() => { if (authSession && normRole(authSession?.claims?.role) !== "Guest") db.save("kb2-slogs", searchLogs); }, [searchLogs, authSession]);
-  useEffect(() => { if (authSession && normRole(authSession?.claims?.role) !== "Guest") db.save("kb2-flags", flaggedIds); }, [flaggedIds, authSession]);
-  useEffect(() => { if (authSession) db.save("kb2-pins", pinned); }, [pinned, authSession]);
-  useEffect(() => { if (authSession) db.save("kb2-fav", favs); }, [favs, authSession]);
-  useEffect(() => { if (authSession && normRole(authSession?.claims?.role) !== "Guest") db.save("datum-naming-custom-schemas-v1", namingSchemas); }, [namingSchemas, authSession]);
-  useEffect(() => { if (authSession && normRole(authSession?.claims?.role) !== "Guest") db.save("kb2-team-acks", teamAcks); }, [teamAcks, authSession]);
-  useEffect(() => { if (authSession && normRole(authSession?.claims?.role) !== "Guest") db.save("kb2-ack", acks); }, [acks, authSession]);
-  useEffect(() => { if (authSession && normRole(authSession?.claims?.role) !== "Guest") db.save("kb2-req", req); }, [req, authSession]);
-  useEffect(() => { if (authSession) db.save("kb2-hist", hist); }, [hist, authSession]);
-  useEffect(() => { if (authSession) db.save("kb2-seen", seen); }, [seen, authSession]);
-  useEffect(() => { if (authSession) db.save("kb2-chk", chk); }, [chk, authSession]);
-  useEffect(() => { if (authSession) db.save("kb2-img", imgs); }, [imgs, authSession]);
+
+  const cancelRevitAuth = () => {
+    try {
+      window.sessionStorage.removeItem("datum-revit-auth-cb");
+      window.sessionStorage.removeItem("datum-revit-oauth-started");
+    } catch {}
+    setRevitAuthBusy(false);
+    setPendingRevitAuthCb(null);
+  };
+
+  const confirmRevitAuth = () => {
+    if (!pendingRevitAuthCb || !authSession || !authSession.claims || !authSession.claims.email || revitAuthBusy) return;
+    const cbUrl = pendingRevitAuthCb;
+    const email = authSession.claims.email;
+    const name = authSession.claims.name || email.split("@")[0];
+    const role = authSession.claims.role || "Member";
+    setRevitAuthBusy(true);
+    fetch("/api/revit/auth", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: db.directory.headersFor(email),
+      body: JSON.stringify({ email }),
+    })
+      .then((r) => r.json().then((d) => ({ ok: r.ok, d })).catch(() => ({ ok: false, d: null })))
+      .catch(() => ({ ok: false, d: null }))
+      .then((out) => {
+        if (!out || !out.ok || !out.d || !out.d.token) {
+          setRevitAuthBusy(false);
+          setToast((out && out.d && out.d.error) || "Revit authentication blocked by workspace policy");
+          return;
+        }
+        try {
+          window.sessionStorage.removeItem("datum-revit-auth-cb");
+          window.sessionStorage.removeItem("datum-revit-oauth-started");
+        } catch {}
+        setPendingRevitAuthCb(null);
+        setRevitAuthBusy(false);
+        const u = out.d.user || {};
+        const qs = new URLSearchParams({
+          token: out.d.token,
+          email: u.email || email,
+          name: u.name || name,
+          avatar: u.avatar || authSession.claims.avatar || "",
+          role: u.role || role,
+        });
+        window.location.replace(`${cbUrl}?${qs.toString()}`);
+      });
+  };
+  useEffect(() => { if (didMountPersistRef.current && authSession && normRole(authSession?.claims?.role) !== "Guest") db.save("kb2-shares", shares); }, [shares, authSession]);
+  useEffect(() => { if (didMountPersistRef.current && authSession && normRole(authSession?.claims?.role) !== "Guest") db.save("kb2-acts", activities); }, [activities, authSession]);
+  useEffect(() => { if (didMountPersistRef.current && authSession && normRole(authSession?.claims?.role) !== "Guest") db.save("kb2-slogs", searchLogs); }, [searchLogs, authSession]);
+  useEffect(() => { if (didMountPersistRef.current && authSession && normRole(authSession?.claims?.role) !== "Guest") db.save("kb2-flags", flaggedIds); }, [flaggedIds, authSession]);
+  useEffect(() => { if (didMountPersistRef.current && authSession) db.save("kb2-pins", pinned); }, [pinned, authSession]);
+  useEffect(() => { if (didMountPersistRef.current && authSession) db.save("kb2-fav", favs); }, [favs, authSession]);
+  useEffect(() => { if (didMountPersistRef.current && authSession && normRole(authSession?.claims?.role) !== "Guest") db.save("datum-naming-custom-schemas-v1", namingSchemas); }, [namingSchemas, authSession]);
+  useEffect(() => { if (didMountPersistRef.current && authSession && normRole(authSession?.claims?.role) !== "Guest") db.save("kb2-team-acks", teamAcks); }, [teamAcks, authSession]);
+  useEffect(() => { if (didMountPersistRef.current && authSession && normRole(authSession?.claims?.role) !== "Guest") db.save("kb2-ack", acks); }, [acks, authSession]);
+  useEffect(() => { if (didMountPersistRef.current && authSession && normRole(authSession?.claims?.role) !== "Guest") db.save("kb2-req", req); }, [req, authSession]);
+  useEffect(() => { if (didMountPersistRef.current && authSession) db.save("kb2-hist", hist); }, [hist, authSession]);
+  useEffect(() => { if (didMountPersistRef.current && authSession) db.save("kb2-seen", seen); }, [seen, authSession]);
+  useEffect(() => { if (didMountPersistRef.current && authSession) db.save("kb2-chk", chk); }, [chk, authSession]);
+  useEffect(() => { if (didMountPersistRef.current && authSession) db.save("kb2-img", imgs); }, [imgs, authSession]);
+  useEffect(() => {
+    didMountPersistRef.current = true;
+  }, []);
   useEffect(() => {
     let alive = true;
     db.hydrateImages(imgs).then((hydrated) => {
@@ -329,8 +362,8 @@ export function App() {
     };
   }, []);
 
-  useEffect(() => {
-    if (typeof window === "undefined") return;
+  const applyDeepLinkFromLocation = () => {
+    if (typeof window === "undefined") return false;
     const sp = new URLSearchParams(window.location.search);
     const qView = sp.get("view");
     const qAsm = sp.get("assembly");
@@ -339,16 +372,20 @@ export function App() {
     const qQuery = sp.get("q");
     const qAsk = sp.get("ask");
     const hashSec = (window.location.hash || "").match(/^#(s\d+|impact-graph)$/i);
+    let applied = false;
     if (qView === "naming") {
       if (qType) setNamingTypeSeed(qType);
       setView("naming");
+      applied = true;
     } else if (qView === "3d") {
       if (qAsm) setAssemblyId(qAsm);
       setRevitTypeCtx({ category: "Walls", family: "Basic Wall", typeName: "3D Assembly & Wall Standards" });
       setView("type");
+      applied = true;
     } else if (qView === "wall") {
       setRevitTypeCtx({ category: "Walls", family: "Basic Wall", typeName: "Architectural Detail Reference" });
       setView("type");
+      applied = true;
     } else if (qView === "type") {
       let parsedLayers = [];
       const rawLayers = sp.get("layers");
@@ -369,20 +406,24 @@ export function App() {
         layers: parsedLayers,
       });
       setView("type");
+      applied = true;
     } else if (qView === "scripts" || qView === "feed" || qView === "tasks") {
       setKbDisplay(qView);
       setSpaceStageOpen(true);
       setView("kb");
+      applied = true;
     }
     if (qQuery) {
       setQ(qQuery);
       setSpaceStageOpen(true);
+      applied = true;
     }
     if (qAsk) {
       setKbDisplay("space");
       setView("kb");
       setSpaceStageOpen(true);
       setAq({ q: qAsk, n: Date.now() });
+      applied = true;
     }
     if (qRead) {
       const docId = Number(qRead);
@@ -391,8 +432,14 @@ export function App() {
         if (hashSec) {
           setReadSection({ docId, sectionId: hashSec[1], n: Date.now() });
         }
+        applied = true;
       }
     }
+    return applied;
+  };
+
+  useEffect(() => {
+    applyDeepLinkFromLocation();
   }, []);
 
   useEffect(() => {
@@ -472,7 +519,7 @@ export function App() {
     db.save("kb2-users", data.users);
     if (Array.isArray(data.teams) && data.teams.length > 0) {
       const mergedTeams = data.teams.map((tm) => {
-        const seedMatch = SEED_TEAMS.find(
+        const seedMatch = SEED_TEAM_DESCS.find(
           (st) => st.name.toLowerCase() === tm.name.toLowerCase() ||
                   (tm.name.toLowerCase() === "interior" && st.name.toLowerCase().startsWith("interior"))
         );
@@ -524,8 +571,6 @@ export function App() {
         await db.workspace
           .seedIfEmpty(
             {
-              items: mergeSeedNewsIntoRes([GUIDE, ...SEED]),
-              tree: TREE,
               activities: [],
               requiredIds: req,
             },
@@ -534,16 +579,26 @@ export function App() {
           .catch(() => null);
         snap = await db.workspace.fetchSnapshot(callerEmail);
       }
-      if (!snap || !snap.configured) return snap;
+      if (!snap || !snap.configured) {
+        if (!isGuest && (resRef.current.length === 0 || users.length === 0 || teams.length === 0)) {
+          const seedMod = await import("./data/seed.js").catch(() => null);
+          if (seedMod) {
+            if (resRef.current.length === 0) {
+              const localFallback = [seedMod.GUIDE, ...seedMod.SEED];
+              setRes(localFallback);
+              resRef.current = localFallback;
+            }
+            if (users.length === 0 && Array.isArray(seedMod.USERS)) setUsers(seedMod.USERS);
+            if (teams.length === 0 && Array.isArray(seedMod.SEED_TEAMS)) setTeams(seedMod.SEED_TEAMS);
+          }
+        }
+        return snap;
+      }
 
       if (Array.isArray(snap.items) && snap.items.length > 0) {
         edgeClient.clearAiCache();
-        const merged = mergeSeedNewsIntoRes(snap.items, {
-          legacyOverrides: db.load("kb2-news-posts-v2", null),
-          deletedNewsKeys: deletedNewsRef.current,
-        });
-        setRes(merged);
-        resRef.current = merged;
+        setRes(snap.items);
+        resRef.current = snap.items;
       } else if (isGuest && Array.isArray(snap.items)) {
         setRes(snap.items);
         resRef.current = snap.items;
@@ -610,50 +665,9 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    let r = 0;
-    const upd = () => {
-      document.querySelectorAll(".seg,.tabs").forEach((sg) => {
-        let th = sg.querySelector(":scope>.thumb");
-        if (!th) {
-          th = document.createElement("i");
-          th.className = "thumb";
-          sg.prepend(th);
-        }
-        const on = sg.querySelector(":scope>button.on");
-        if (!on || !on.offsetWidth) {
-          th.style.opacity = 0;
-          return;
-        }
-        th.style.opacity = 1;
-        th.style.width = on.offsetWidth + "px";
-        th.style.transform = "translateX(" + on.offsetLeft + "px)";
-        if (!th.dataset.r) {
-          th.dataset.r = 1;
-          requestAnimationFrame(() => th.classList.add("rdy"));
-        }
-      });
-    };
-    const schedule = () => {
-      cancelAnimationFrame(r);
-      r = requestAnimationFrame(upd);
-    };
-    const mo = new MutationObserver(schedule);
-    mo.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["class"] });
-    const ro = typeof ResizeObserver === "function" ? new ResizeObserver(schedule) : null;
-    if (ro) ro.observe(document.body);
-    window.addEventListener("resize", schedule);
-    upd();
-    return () => {
-      cancelAnimationFrame(r);
-      mo.disconnect();
-      if (ro) ro.disconnect();
-      window.removeEventListener("resize", schedule);
-    };
-  }, []);
-
-  useEffect(() => {
     const k = (e) => {
-      if ((e.metaKey || e.ctrlKey) && e.key === "k") {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        if (e.defaultPrevented) return;
         e.preventDefault();
         setPal((x) => !x);
       }
@@ -680,105 +694,172 @@ export function App() {
     window.__t = setTimeout(() => setToast(null), 2600);
   };
 
+  const lastSyncWarnAtRef = useRef(0);
+  const reportSyncError = (label, err) => {
+    const now = Date.now();
+    console.warn(`[datum-sync] ${label}:`, err && err.message ? err.message : err);
+    if (now - lastSyncWarnAtRef.current < 15000) return;
+    lastSyncWarnAtRef.current = now;
+    setToast(`Cloud sync failed (${label}) — changes saved locally`);
+    clearTimeout(window.__t);
+    window.__t = setTimeout(() => setToast(null), 3200);
+  };
+
+  const pendingMetaFlushRef = useRef(new Map());
+
   useEffect(() => {
     if (!workspaceHydratedRef.current || !sessionEmail || isGuest) return;
-    const t = setTimeout(() => {
+    const flush = (opts) => {
+      pendingMetaFlushRef.current.delete("activities");
       const serialized = JSON.stringify(activities.slice(0, 60));
       if (serialized !== lastMetaSyncRef.current.activities) {
         lastMetaSyncRef.current.activities = serialized;
-        db.workspace.syncMeta("activities", activities.slice(0, 60), sessionEmail).catch(() => {});
+        db.workspace.syncMeta("activities", activities.slice(0, 60), sessionEmail, opts).catch((err) => reportSyncError("activity log", err));
       }
-    }, 900);
+    };
+    pendingMetaFlushRef.current.set("activities", () => flush({ keepalive: true }));
+    const t = setTimeout(() => flush(), 900);
     return () => clearTimeout(t);
   }, [activities, sessionEmail, isGuest]);
 
   useEffect(() => {
     if (!workspaceHydratedRef.current || !sessionEmail || !can.createDraft(role)) return;
-    const t = setTimeout(() => {
+    const flush = (opts) => {
+      pendingMetaFlushRef.current.delete("tree");
       const serialized = JSON.stringify(tree);
       if (serialized !== lastMetaSyncRef.current.tree) {
         lastMetaSyncRef.current.tree = serialized;
-        db.workspace.syncMeta("categories_tree", tree, sessionEmail).catch(() => {});
+        db.workspace.syncMeta("categories_tree", tree, sessionEmail, opts).catch((err) => reportSyncError("categories", err));
       }
-    }, 800);
+    };
+    pendingMetaFlushRef.current.set("tree", () => flush({ keepalive: true }));
+    const t = setTimeout(() => flush(), 800);
     return () => clearTimeout(t);
   }, [tree, sessionEmail, role]);
 
   useEffect(() => {
     if (!workspaceHydratedRef.current || !sessionEmail || !can.createDraft(role)) return;
-    const t = setTimeout(() => {
+    const flush = (opts) => {
+      pendingMetaFlushRef.current.delete("req");
       const serialized = JSON.stringify(req);
       if (serialized !== lastMetaSyncRef.current.req) {
         lastMetaSyncRef.current.req = serialized;
-        db.workspace.syncMeta("required_ids", req, sessionEmail).catch(() => {});
+        db.workspace.syncMeta("required_ids", req, sessionEmail, opts).catch((err) => reportSyncError("required docs", err));
       }
-    }, 600);
+    };
+    pendingMetaFlushRef.current.set("req", () => flush({ keepalive: true }));
+    const t = setTimeout(() => flush(), 600);
     return () => clearTimeout(t);
   }, [req, sessionEmail, role]);
 
   useEffect(() => {
     if (!workspaceHydratedRef.current || !sessionEmail || isGuest) return;
-    const t = setTimeout(() => {
+    const flush = (opts) => {
+      pendingMetaFlushRef.current.delete("flaggedIds");
       const serialized = JSON.stringify(flaggedIds);
       if (serialized !== lastMetaSyncRef.current.flaggedIds) {
         lastMetaSyncRef.current.flaggedIds = serialized;
-        db.workspace.syncMeta("flagged_ids", flaggedIds, sessionEmail).catch(() => {});
+        db.workspace.syncMeta("flagged_ids", flaggedIds, sessionEmail, opts).catch((err) => reportSyncError("flagged docs", err));
       }
-    }, 700);
+    };
+    pendingMetaFlushRef.current.set("flaggedIds", () => flush({ keepalive: true }));
+    const t = setTimeout(() => flush(), 700);
     return () => clearTimeout(t);
   }, [flaggedIds, sessionEmail, isGuest]);
 
   useEffect(() => {
     if (!workspaceHydratedRef.current || !sessionEmail || isGuest) return;
-    const t = setTimeout(() => {
+    const flush = (opts) => {
+      pendingMetaFlushRef.current.delete("searchLogs");
       const serialized = JSON.stringify(searchLogs);
       if (serialized !== lastMetaSyncRef.current.searchLogs) {
         lastMetaSyncRef.current.searchLogs = serialized;
-        db.workspace.syncMeta("search_logs", searchLogs.slice(0, 40), sessionEmail).catch(() => {});
+        db.workspace.syncMeta("search_logs", searchLogs.slice(0, 40), sessionEmail, opts).catch((err) => reportSyncError("search logs", err));
       }
-    }, 900);
+    };
+    pendingMetaFlushRef.current.set("searchLogs", () => flush({ keepalive: true }));
+    const t = setTimeout(() => flush(), 900);
     return () => clearTimeout(t);
   }, [searchLogs, sessionEmail, isGuest]);
 
   useEffect(() => {
     if (!workspaceHydratedRef.current || !sessionEmail || isGuest) return;
-    const t = setTimeout(() => {
+    const flush = (opts) => {
+      pendingMetaFlushRef.current.delete("teamAcks");
       const serialized = JSON.stringify(teamAcks);
       if (serialized !== lastMetaSyncRef.current.teamAcks) {
         lastMetaSyncRef.current.teamAcks = serialized;
-        db.workspace.syncMeta("team_acks", teamAcks, sessionEmail).catch(() => {});
+        db.workspace.syncMeta("team_acks", teamAcks, sessionEmail, opts).catch((err) => reportSyncError("team acks", err));
       }
-    }, 700);
+    };
+    pendingMetaFlushRef.current.set("teamAcks", () => flush({ keepalive: true }));
+    const t = setTimeout(() => flush(), 700);
     return () => clearTimeout(t);
   }, [teamAcks, sessionEmail, isGuest]);
 
   useEffect(() => {
     if (!workspaceHydratedRef.current || !sessionEmail || !can.createDraft(role)) return;
-    const t = setTimeout(() => {
+    const flush = (opts) => {
+      pendingMetaFlushRef.current.delete("shares");
       const serialized = JSON.stringify(shares);
       if (serialized !== lastMetaSyncRef.current.shares) {
         lastMetaSyncRef.current.shares = serialized;
-        db.workspace.syncMeta("direct_shares", shares, sessionEmail).catch(() => {});
+        db.workspace.syncMeta("direct_shares", shares, sessionEmail, opts).catch((err) => reportSyncError("direct shares", err));
       }
-    }, 700);
+    };
+    pendingMetaFlushRef.current.set("shares", () => flush({ keepalive: true }));
+    const t = setTimeout(() => flush(), 700);
     return () => clearTimeout(t);
   }, [shares, sessionEmail, role]);
 
   useEffect(() => {
     if (!workspaceHydratedRef.current || !sessionEmail || !can.createDraft(role)) return;
-    const t = setTimeout(() => {
+    const flush = (opts) => {
+      pendingMetaFlushRef.current.delete("namingSchemas");
       const serialized = JSON.stringify(namingSchemas);
       if (serialized !== lastMetaSyncRef.current.namingSchemas) {
         lastMetaSyncRef.current.namingSchemas = serialized;
-        db.workspace.syncMeta("naming_schemas", namingSchemas, sessionEmail).catch(() => {});
+        db.workspace.syncMeta("naming_schemas", namingSchemas, sessionEmail, opts).catch((err) => reportSyncError("naming schemas", err));
       }
-    }, 800);
+    };
+    pendingMetaFlushRef.current.set("namingSchemas", () => flush({ keepalive: true }));
+    const t = setTimeout(() => flush(), 800);
     return () => clearTimeout(t);
   }, [namingSchemas, sessionEmail, role]);
 
-  const syncSharedItem = (item, mode = "save") => {
+  const pendingItemSyncRef = useRef(new Map());
+  const flushPendingItemSyncs = (opts = {}) => {
+    for (const [key, entry] of [...pendingItemSyncRef.current.entries()]) {
+      clearTimeout(entry.timer);
+      pendingItemSyncRef.current.delete(key);
+      if (entry.item && entry.email) {
+        db.workspace.upsertItem(entry.item, "save", entry.email, opts).catch((err) => reportSyncError("document save", err));
+      }
+    }
+  };
+
+  const syncSharedItem = (item, mode = "save", opts = {}) => {
     if (!item || !sessionEmail || isGuest) return;
-    db.workspace.upsertItem(item, mode, sessionEmail).catch(() => {});
+    const key = String(item.id);
+    const existing = pendingItemSyncRef.current.get(key);
+    if (existing) {
+      clearTimeout(existing.timer);
+      pendingItemSyncRef.current.delete(key);
+    }
+    if (mode === "delete") {
+      db.workspace.upsertItem(item, "delete", sessionEmail, opts).catch((err) => reportSyncError("document save", err));
+      return;
+    }
+    if (opts.debounceMs > 0) {
+      const targetEmail = sessionEmail;
+      const timer = setTimeout(() => {
+        pendingItemSyncRef.current.delete(key);
+        db.workspace.upsertItem(item, mode, targetEmail).catch((err) => reportSyncError("document save", err));
+      }, opts.debounceMs);
+      pendingItemSyncRef.current.set(key, { item, email: targetEmail, timer });
+      return;
+    }
+    db.workspace.upsertItem(item, mode, sessionEmail, opts).catch((err) => reportSyncError("document save", err));
   };
 
   const logAct = (action, targetType, targetId, targetTitle, note = "") => {
@@ -803,7 +884,7 @@ export function App() {
   const push = (text) => {
     flash(text);
   };
-  const upd = (id, fn) => {
+  const upd = (id, fn, syncOpts = {}) => {
     db.invalidateArticle(id);
     edgeClient.clearAiCache();
     const prevItem = resRef.current.find((r) => r.id === id);
@@ -812,7 +893,7 @@ export function App() {
       const nextList = resRef.current.map((r) => (r.id === id ? nextItem : r));
       resRef.current = nextList;
       setRes(nextList);
-      syncSharedItem(nextItem, "save");
+      syncSharedItem(nextItem, "save", syncOpts);
       return;
     }
     setRes((rs) => rs.map((r) => (r.id === id ? fn(r) : r)));
@@ -852,7 +933,7 @@ export function App() {
       edgeClient.clearAiCache();
       setRes((rs) => rs.map((r) => (r.id === id ? { ...r, c: [...(r.c || []), nextComment] } : r)));
       if (sessionEmail && !isGuest) {
-        db.workspace.addComment(id, nextComment, sessionEmail).catch(() => {});
+        db.workspace.addComment(id, nextComment, sessionEmail).catch((err) => reportSyncError("comment", err));
       }
       logAct("Commented", "item", id, titleOf(id), t.slice(0, 80));
       push(`Commented on “${titleOf(id)}”`, id);
@@ -968,6 +1049,14 @@ export function App() {
   const autoSaveItem = (id, patch, options = {}) => {
     if (!id || !patch) return;
     const prev = resRef.current.find((x) => x.id === id) || res.find((x) => x.id === id);
+    const isDebouncedTextOnly = Boolean(
+      options.silent &&
+      patch.status === undefined &&
+      patch.type === undefined &&
+      patch.vis === undefined &&
+      (patch.title !== undefined || patch.desc !== undefined || patch.body !== undefined || patch.url !== undefined)
+    );
+    const syncOpts = options.debounceMs !== undefined ? { debounceMs: options.debounceMs } : isDebouncedTextOnly ? { debounceMs: 1000 } : {};
     upd(id, (r) => {
       const next = {
         ...r,
@@ -989,7 +1078,7 @@ export function App() {
         next.links = mergedLinks;
       }
       return next;
-    });
+    }, syncOpts);
     if (!options.silent && patch.status && prev && prev.status !== patch.status) {
       push(`Status of “${prev.title || "Untitled"}” → ${(ST[patch.status] && ST[patch.status][0]) || patch.status}`, id);
       logAct("Status Changed", "item", id, prev.title || "Untitled", patch.status);
@@ -1031,11 +1120,19 @@ export function App() {
     edgeClient.clearAiCache();
     const nextList = resRef.current
       .filter((x) => x.id !== id)
-      .map((x) => ({ ...x, links: (x.links || []).filter((l) => l[0] !== id) }));
+      .map((x) => ({
+        ...x,
+        links: (x.links || []).filter((l) => (Array.isArray(l) ? Number(l[0]) : Number(l && l.to != null ? l.to : l)) !== id),
+      }));
     resRef.current = nextList;
     setRes(nextList);
     if (sessionEmail && !isGuest) {
-      db.workspace.deleteItem(id, sessionEmail).catch(() => {});
+      const pending = pendingItemSyncRef.current.get(String(id));
+      if (pending) {
+        clearTimeout(pending.timer);
+        pendingItemSyncRef.current.delete(String(id));
+      }
+      db.workspace.deleteItem(id, sessionEmail).catch((err) => reportSyncError("delete", err));
     }
     setFavs((a) => a.filter((x) => x !== id));
     setPinned((a) => a.filter((x) => x !== id));
@@ -1047,6 +1144,7 @@ export function App() {
   };
 
   const closeReader = () => {
+    flushPendingItemSyncs();
     if (
       rr &&
       rr.status === "Draft" &&
@@ -1101,9 +1199,17 @@ export function App() {
 
   const theme = () => {
     const d = document.documentElement;
-    const t = d.dataset.theme || (matchMedia("(prefers-color-scheme:dark)").matches ? "dark" : "light");
+    const t =
+      d.dataset.theme === "dark" || d.dataset.theme === "light"
+        ? d.dataset.theme
+        : matchMedia("(prefers-color-scheme:dark)").matches
+        ? "dark"
+        : "light";
     const next = t === "dark" ? "light" : "dark";
     d.dataset.theme = next;
+    try {
+      localStorage.setItem("kb2-theme", JSON.stringify(next));
+    } catch {}
     db.save("kb2-theme", next);
   };
 
@@ -1190,6 +1296,7 @@ export function App() {
       }
     }
     else if (k === "new") createNewDoc();
+    else if (k === "import-docx") dxr.current && dxr.current.click();
     else if (k === "quick-task") setQcModal({ mode: "task", doc: null });
     else if (k === "quick-note") setQcModal({ mode: "note", doc: null });
     else if (k === "quick-resource") setQcModal({ mode: "resource", doc: null });
@@ -1202,6 +1309,7 @@ export function App() {
     }
     else if (k === "scripts" || k === "team-resources") handleNavSwitch("team-resources");
     else if (k === "feed") handleNavSwitch("feed");
+    else if (k === "view-mode") selectSpatialMode(a);
     else if (k === "open-brain-task") openBrainSource({ id: "task:" + a });
     else if (k === "open-brain-note") openBrainSource({ id: "note:" + a });
     else if (k === "open-brain-resource") openBrainSource({ id: "res:" + a });
@@ -1218,7 +1326,13 @@ export function App() {
       setKbDisplay("space");
       setSpaceStageOpen(true);
       goV("kb");
-    } else if (k === "view") goV(a);
+    } else if (k === "view") {
+      if (a === "type") {
+        setRevitTypeCtx({ category: "Walls", family: "Standard Assemblies", typeName: "3D Assembly & Wall Standards" });
+        setAssemblyId(null);
+      }
+      goV(a);
+    }
     else if (k === "go") go(a);
     else if (k === "theme") theme();
     else if (k === "ask") {
@@ -1283,11 +1397,27 @@ export function App() {
   const activeChatIdRef = useRef(activeChatId);
   activeChatIdRef.current = activeChatId;
 
+  const pendingChatsTimerRef = useRef(null);
+  const pendingChatsPayloadRef = useRef(null);
+  const chatsOwnerRef = useRef(chatOwnerKey);
+  chatsOwnerRef.current = chatOwnerKey;
+  const didInitChatsSaveRef = useRef(false);
   useEffect(() => {
-    saveChats(chats, chatOwnerKey);
+    if (!didInitChatsSaveRef.current) {
+      didInitChatsSaveRef.current = true;
+      return;
+    }
+    pendingChatsPayloadRef.current = chats;
+    clearTimeout(pendingChatsTimerRef.current);
+    pendingChatsTimerRef.current = setTimeout(() => {
+      pendingChatsPayloadRef.current = null;
+      saveChats(chats, chatOwnerKey);
+    }, 350);
+    return () => clearTimeout(pendingChatsTimerRef.current);
   }, [chats, chatOwnerKey]);
 
   useEffect(() => {
+    if (!didMountPersistRef.current) return;
     saveActiveChatId(activeChatId, chatOwnerKey);
   }, [activeChatId, chatOwnerKey]);
 
@@ -1385,16 +1515,50 @@ export function App() {
     };
   }, [brainOwnerEmail, isGuest]);
 
+  const pendingBrainStateRef = useRef(null);
   useEffect(() => {
     if (!brainOwnerEmail || isGuest || brainHydratedEmailRef.current !== brainOwnerEmail) return;
     const payload = { favs, pinned, acks, chk, chats, activeChatId, plannerPrefs, history: hist };
     db.brain.saveLocalState(brainOwnerEmail, payload);
+    pendingBrainStateRef.current = { email: brainOwnerEmail, payload };
     clearTimeout(brainStateSyncTimerRef.current);
     brainStateSyncTimerRef.current = setTimeout(() => {
-      db.brain.syncState(brainOwnerEmail, payload).catch(() => {});
+      pendingBrainStateRef.current = null;
+      db.brain.syncState(brainOwnerEmail, payload).catch((err) => reportSyncError("personal workspace", err));
     }, 700);
     return () => clearTimeout(brainStateSyncTimerRef.current);
   }, [favs, pinned, acks, chk, chats, activeChatId, plannerPrefs, hist, brainOwnerEmail, isGuest]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return undefined;
+    const flushOnHide = () => {
+      db.flush();
+      flushPendingItemSyncs({ keepalive: true });
+      if (pendingChatsPayloadRef.current) {
+        clearTimeout(pendingChatsTimerRef.current);
+        saveChats(pendingChatsPayloadRef.current, chatsOwnerRef.current);
+        pendingChatsPayloadRef.current = null;
+      }
+      if (pendingBrainStateRef.current) {
+        clearTimeout(brainStateSyncTimerRef.current);
+        const { email: em, payload } = pendingBrainStateRef.current;
+        pendingBrainStateRef.current = null;
+        db.brain.syncState(em, payload, { keepalive: true }).catch(() => {});
+      }
+      for (const fn of [...pendingMetaFlushRef.current.values()]) fn();
+    };
+    const onVis = () => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") flushOnHide();
+    };
+    window.addEventListener("pagehide", flushOnHide);
+    window.addEventListener("beforeunload", flushOnHide);
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      window.removeEventListener("pagehide", flushOnHide);
+      window.removeEventListener("beforeunload", flushOnHide);
+      document.removeEventListener("visibilitychange", onVis);
+    };
+  }, []);
 
   const rememberCategoryAndProject = (projectVal, categoryVal) => {
     const cleanP = String(projectVal || "").trim();
@@ -1846,14 +2010,14 @@ export function App() {
   const handleQuickCommand = (rawText) => {
     if (isGuest) return false;
     const t = String(rawText || "").trim();
-    const todoM = t.match(/^\/(?:todo|task|таск|задача)\s+(.+)$/i);
+    const todoM = t.match(/^\/(?:todo|task)\s+(.+)$/i);
     if (todoM) {
       let title = todoM[1].trim();
       let isUrgent = false;
       let project = "General";
-      if (/\s!(?:urgent|терміново)\b/i.test(title)) {
+      if (/\s!urgent\b/i.test(title)) {
         isUrgent = true;
-        title = title.replace(/\s!(?:urgent|терміново)\b/gi, "").trim();
+        title = title.replace(/\s!urgent\b/gi, "").trim();
       }
       const pM = title.match(/\s#([A-Za-z0-9_&-]+)$/);
       if (pM) {
@@ -1868,10 +2032,10 @@ export function App() {
         isUrgent,
         status: "todo",
       });
-      flash(`Task saved to Supabase · ${project}${isUrgent ? " · Urgent" : ""}`);
+      flash(`Task saved · ${project}${isUrgent ? " · Urgent" : ""}`);
       return true;
     }
-    const noteM = t.match(/^\/(?:note|нотатка)\s+(.+)$/i);
+    const noteM = t.match(/^\/note\s+(.+)$/i);
     if (noteM) {
       const body = noteM[1].trim();
       const firstLine = body.split("\n")[0].slice(0, 64);
@@ -1880,14 +2044,14 @@ export function App() {
         body,
         project: "General",
       });
-      flash("Private note saved to Supabase");
+      flash("Private note saved");
       return true;
     }
-    const resM = t.match(/^\/(script|scripts|скрипт|res|link|ресурс|лінк|посилання)\s+(.+)$/i);
+    const resM = t.match(/^\/(script|scripts|res|link)\s+(.+)$/i);
     if (resM) {
       const cmd = resM[1].toLowerCase();
       const raw = resM[2].trim();
-      const isScriptCmd = cmd === "script" || cmd === "scripts" || cmd === "скрипт";
+      const isScriptCmd = cmd === "script" || cmd === "scripts";
       const urlMatch = raw.match(/(https?:\/\/\S+|\\\\[A-Za-z0-9._$-]+\\\S+)/i);
       const url = urlMatch ? urlMatch[1] : "";
       const rest = url ? raw.replace(url, "").trim() : raw;
@@ -1902,7 +2066,7 @@ export function App() {
         notes: isScriptCmd || !url ? raw : "",
         project: spaceProject !== "all" ? spaceProject : "General",
       });
-      flash(isScriptCmd ? "Script saved to Supabase" : "Script / link saved to Supabase");
+      flash(isScriptCmd ? "Script saved" : "Saved to Scripts & Links");
       return true;
     }
     return false;
@@ -1964,6 +2128,7 @@ export function App() {
   const didInitDocSyncRef = useRef(false);
   useEffect(() => {
     if (typeof window === "undefined") return;
+    if (!authSession) return;
     if (!didInitDocSyncRef.current) {
       didInitDocSyncRef.current = true;
       return;
@@ -1981,7 +2146,7 @@ export function App() {
       const nextUrl = window.location.pathname + (qs ? "?" + qs : "") + nextHash;
       window.history.replaceState(null, "", nextUrl);
     } catch {}
-  }, [read, readSection, revitLinkCtx]);
+  }, [authSession, read, readSection, revitLinkCtx]);
 
   const sendUnifiedChat = async ({ query: rawQuery, scopeDocId = null, scopeDocTitle = "", scope = "all", forceNew = false } = {}) => {
     const cleanQ = String(rawQuery || "").trim();
@@ -2320,7 +2485,7 @@ export function App() {
   const isSpaceDockActive = Boolean(isSpaceChromeActive && activeViewMode === "space");
   const pageTitle =
     activeViewMode === "tasks" && isSpaceView
-      ? "My Work"
+      ? "Tasks & Notes"
       : activeViewMode === "scripts" && isSpaceView
       ? "Scripts & Links"
       : activeViewMode === "feed" && isSpaceView
@@ -2382,7 +2547,7 @@ export function App() {
       }
       setDirectorySyncState("synced");
       logAct("Invited Member", "user", data.userId || payload.email, payload.name, payload.email);
-      flash(`Invited ${payload.name || payload.email} (saved & whitelisted in Supabase)`);
+      flash(`Invited ${payload.name || payload.email}`);
       return true;
     } catch (e) {
       setDirectorySyncState("error");
@@ -2407,7 +2572,7 @@ export function App() {
         saved.enabled ? `Mode: ${saved.mode}` : "Whitelist OFF",
         `${saved.allowedDomains.length} domains · ${saved.allowedEmails.length} emails`
       );
-      flash("Access & whitelist policy saved to Supabase");
+      flash("Access & whitelist policy saved");
       return saved;
     } catch (e) {
       flash(e.message || "Failed to save access policy");
@@ -2492,7 +2657,7 @@ export function App() {
       reassignLocalOwnership(targetUser.name, fallbackName);
       setDirectorySyncState("synced");
       logAct("Deleted User", "user", targetUser.id, targetUser.name, `Ownership reassigned → ${fallbackName}`);
-      flash(`Deleted ${targetUser.name} from database`);
+      flash(`Deleted ${targetUser.name}`);
     } catch (e) {
       setDirectorySyncState("error");
       flash(e.message || "Failed to delete user");
@@ -2528,7 +2693,7 @@ export function App() {
   };
 
   // Google Auth + Session Handlers
-  const handleSignedIn = (session) => {
+  const handleSignedIn = (session, opts = {}) => {
     const claims = (session && session.claims) || {};
     const email = (claims.email || "").trim().toLowerCase();
     const isGuestAuth = claims.provider === "guest" || normRole(claims.role) === "Guest";
@@ -2582,11 +2747,6 @@ export function App() {
     });
 
     setLoginError("");
-    if (!isGuestAuth && resRef.current.length === 0) {
-      const initialList = mergeSeedNewsIntoRes([GUIDE, ...SEED], { deletedNewsKeys: deletedNewsRef.current });
-      resRef.current = initialList;
-      setRes(initialList);
-    }
     if (!isGuestAuth && tree.length === 0) {
       setTree(TREE);
     }
@@ -2594,13 +2754,11 @@ export function App() {
     const syncedSession = { ...session, claims: { ...claims, role: targetRole } };
     saveStoredSession(syncedSession);
     setAuthSession(syncedSession);
-    if (email) {
-      if (!isGuestAuth) refreshDirectory(email);
-      refreshWorkspace(email);
-    }
-    setRead(null);
     setSel(null);
-    setView("kb");
+    if (!applyDeepLinkFromLocation()) {
+      setRead(null);
+      setView("kb");
+    }
     setActivities((prev) => [
       {
         id: "act-" + Date.now() + Math.random().toString(36).slice(2, 5),
@@ -2637,6 +2795,7 @@ export function App() {
     setPal(false);
     setBell(false);
     flash("Signed out");
+    if (onSessionRevoked) onSessionRevoked("");
   };
 
   // Category CRUD Handlers
@@ -2711,9 +2870,72 @@ export function App() {
     flash(`Deleted category “${target.name}”`);
   };
 
+  const revitAuthConfirmModal = pendingRevitAuthCb
+    ? html`<div
+        className="ov rvt-lk-ov"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Authorize Datum Revit Plugin"
+        onClick=${cancelRevitAuth}
+      >
+        <div className="rvt-lk-card" onClick=${(e) => e.stopPropagation()}>
+          <button type="button" className="x" onClick=${cancelRevitAuth} aria-label="Close">
+            <${Ic} n="x" s=${15} />
+          </button>
+          <div className="rvt-lk-top">
+            <${DatumMark} s=${30} />
+            <div className="rvt-lk-badges">
+              <span className="pill" style=${{ "--c": "#0a84ff" }}>Autodesk Revit Plugin</span>
+            </div>
+          </div>
+          <h2 className="rvt-lk-title">Authorize Datum Revit Plugin?</h2>
+          <p style=${{ margin: "8px 0 0", color: "var(--sub)", fontSize: 13.5, lineHeight: 1.5 }}>
+            ${authSession && authSession.claims && authSession.claims.email
+              ? "Allow your signed-in Datum session to connect the local Revit plugin below."
+              : "Sign in to Datum first or continue with Google to authorize the local Revit plugin connection."}
+          </p>
+          <div className="insp-group" style=${{ marginTop: 14 }}>
+            ${authSession &&
+            authSession.claims &&
+            authSession.claims.email &&
+            html`<div className="insp-row">
+              <span className="insp-k">Account<small>Signed-in Datum user</small></span>
+              <span className="insp-v"><span className="insp-val-txt">${authSession.claims.email}</span></span>
+            </div>`}
+            <div className="insp-row">
+              <span className="insp-k">Plugin Connection<small>Local Revit plugin listener</small></span>
+              <span className="insp-v"><code className="rvt-lk-uid">${pendingRevitAuthCb}</code></span>
+            </div>
+          </div>
+          <div style=${{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 18 }}>
+            <button type="button" className="btn" onClick=${cancelRevitAuth} disabled=${revitAuthBusy}>
+              Cancel
+            </button>
+            ${authSession && authSession.claims && authSession.claims.email
+              ? html`<button type="button" className="btn p" onClick=${confirmRevitAuth} disabled=${revitAuthBusy}>
+                  ${revitAuthBusy ? "Authorizing…" : "Allow"}
+                </button>`
+              : html`<button
+                  type="button"
+                  className="btn p"
+                  onClick=${() => {
+                    try {
+                      window.sessionStorage.setItem("datum-revit-oauth-started", "1");
+                    } catch {}
+                    startSupabaseGoogleOAuth();
+                  }}
+                >
+                  Continue with Google
+                </button>`}
+          </div>
+        </div>
+      </div>`
+    : null;
+
   if (!authSession) {
     return html`<${Fragment}>
       <${LoginView} initialError=${loginError} onSignedIn=${handleSignedIn} />
+      ${revitAuthConfirmModal}
       ${revitLinkCtx &&
       html`<${RevitLinkModal}
         linkCtx=${revitLinkCtx}
@@ -2901,7 +3123,7 @@ export function App() {
         onClick=${() => handleNavSwitch("my-work")}
       >
         <span className="side-ico"><${Ic} n="check" s=${15} /></span>
-        <span className="tn">My Work & Tasks</span>
+        <span className="tn">Tasks & Notes</span>
         ${openTasksCount > 0 && html`<span className="ct">${openTasksCount}</span>`}
       </button>`}
 
@@ -2955,7 +3177,7 @@ export function App() {
       >
         <span className="side-ico"><${Ic} n="shield" s=${15} /></span>
         <span className="tn">Administration</span>
-        ${pendingApprovalCount > 0 && html`<span className="ct" style=${{ color: "#ff9f0a", fontWeight: 600 }}>${pendingApprovalCount}</span>`}
+        ${pendingApprovalCount > 0 && html`<span className="ct" style=${{ color: "var(--amber)", fontWeight: 600 }}>${pendingApprovalCount}</span>`}
       </button>`}
 
       ${!isGuest &&
@@ -3023,6 +3245,7 @@ export function App() {
           }
           flash("Importing “" + file.name + "”…");
           try {
+            const { docxImport } = await import("./utils/docx.js");
             const r = await docxImport(file);
             setImgs((o) => ({ ...o, ...r.imgs }));
             createNewDoc({ title: r.title, desc: r.desc, body: r.body });
@@ -3038,7 +3261,7 @@ export function App() {
         }}
       />`}
 
-      <div className=${"bar" + (sc ? " sc" : "") + (pal ? " pal-open" : "") + (isSpaceChromeActive && !pal ? " bar-space" : "")}>
+      <div className=${"bar" + (sc ? " sc" : "") + (pal ? " pal-open" : "") + (isSpaceChromeActive ? " bar-space" : "")}>
         <div className="bar-l">
           <button
             type="button"
@@ -3077,6 +3300,11 @@ export function App() {
           tree=${tree}
           role=${role}
           userName=${userName}
+          userEmail=${sessionEmail}
+          aiMode=${getUserAiMode(accessPolicy, sessionEmail)}
+          directShareIds=${shares.filter((s) => s.grantee === userName).map((s) => s.targetId)}
+          userTeams=${userTeams}
+          canCreate=${can.createDraft(role)}
           favs=${favs}
           privTasks=${isGuest ? [] : tasks}
           privNotes=${isGuest ? [] : privNotes}
@@ -3096,7 +3324,7 @@ export function App() {
             variant="dropdown"
             onSelectMode=${selectSpatialMode}
           />
-          ${(can.createDraft(role) || (!isGuest && isSpaceView && activeViewMode === "feed")) &&
+          ${can.createDraft(role) &&
           html`<button
             type="button"
             className="kspace-create-btn"
@@ -3485,6 +3713,7 @@ export function App() {
           flaggedIds=${flaggedIds}
           initialTab=${adminTabSeed}
           directorySyncState=${directorySyncState}
+          onOpenCategoryModal=${(modal) => setCatModal(modal)}
           onSaveAccessPolicy=${handleSaveAccessPolicy}
           onRead=${rd}
           onApprove=${(id) => act.onStatus(id, "Approved")}
@@ -3696,6 +3925,7 @@ export function App() {
       onSaveStatuses=${savePlannerStatuses}
       onSaveLists=${savePlannerLists}
     />`}
+    ${revitAuthConfirmModal}
     ${toast && html`<div className="toast" role="status">${toast}</div>`}
   </div>`;
 }

@@ -1,4 +1,3 @@
-import { createPortal } from 'react-dom';
 import { Fragment, html, useEffect, useRef, useState } from '../../lib/react.js';
 import { ROLES, VIS, TODAY, can, normRole } from '../../config/constants.js';
 import { buildFlat } from '../../data/spaces.js';
@@ -53,6 +52,7 @@ export function AdminView(p) {
     onFilterByOwner,
     onCreateForTopic,
     onDismissSearchGap,
+    onOpenCategoryModal,
     flash,
   } = p;
 
@@ -69,9 +69,6 @@ export function AdminView(p) {
   const [statusFilter, setStatusFilter] = useState('all');
   const [inviting, setInviting] = useState(false);
 
-  const [creatingCat, setCreatingCat] = useState(false);
-  const [newCat, setNewCat] = useState({ name: '', parentId: '', owner: userName, vis: 'Internal', reqApproval: true, reviewDays: 90 });
-
   const [editTag, setEditTag] = useState(null);
   const [tagTarget, setTagTarget] = useState('');
 
@@ -81,7 +78,6 @@ export function AdminView(p) {
   const [busyUserAction, setBusyUserAction] = useState(false);
   const searchInpRef = useRef(null);
 
-  const portalRoot = typeof document !== 'undefined' ? document.body : null;
   const flatCats = buildFlat(tree);
   const isAdmin = can.admin(role);
   const isSuperAdmin = can.superAdmin(role);
@@ -127,35 +123,6 @@ export function AdminView(p) {
     } finally {
       setBusyScan(false);
     }
-  };
-
-  const addCategory = () => {
-    if (!newCat.name.trim()) return;
-    const id = newCat.name.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 18) + '-' + Date.now().toString(36).slice(-3);
-    const entry = {
-      id,
-      name: newCat.name.trim(),
-      owner: newCat.owner || userName,
-      vis: newCat.vis,
-      reqApproval: newCat.reqApproval,
-      reviewDays: Number(newCat.reviewDays) || 90,
-      kids: [],
-    };
-    if (!newCat.parentId) {
-      setTree([...tree, { ...entry, color: '#0a84ff' }]);
-    } else {
-      const insertChild = (nodes) =>
-        nodes.map((n) =>
-          n.id === newCat.parentId
-            ? { ...n, kids: [...(n.kids || []), entry] }
-            : n.kids
-            ? { ...n, kids: insertChild(n.kids) }
-            : n
-        );
-      setTree(insertChild(tree));
-    }
-    setNewCat({ name: '', parentId: '', owner: userName, vis: 'Internal', reqApproval: true, reviewDays: 90 });
-    flash('Category created');
   };
 
   const updateCatProp = (catId, patch) => {
@@ -279,7 +246,11 @@ export function AdminView(p) {
 
         ${tab === 'cats' &&
         (isAdmin || eligibleParents.length > 0) &&
-        html`<button type="button" className="btn p" onClick=${() => setCreatingCat(true)}>
+        html`<button
+          type="button"
+          className="btn p"
+          onClick=${() => onOpenCategoryModal && onOpenCategoryModal({ mode: 'create', parentId: '' })}
+        >
           <${Ic} n="plus" s=${14} />
           <span>Category</span>
         </button>`}
@@ -298,7 +269,7 @@ export function AdminView(p) {
       ${scan &&
       html`<div className="cd-kpi-row" style=${{ gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))' }}>
         <div className="cd-kpi">
-          <b style=${{ color: scan.staleItems.length ? '#ff9f0a' : '#30d158' }}>${scan.staleItems.length}</b>
+          <b style=${{ color: scan.staleItems.length ? 'var(--amber)' : 'var(--green)' }}>${scan.staleItems.length}</b>
           <small>Stale Items</small>
         </div>
         <div className="cd-kpi">
@@ -495,13 +466,13 @@ export function AdminView(p) {
               : '')}
           />
           <span>
-            ${filteredUsers.length} of ${users.length} database accounts · ${directorySyncState === 'loading'
+            ${filteredUsers.length} of ${users.length} workspace accounts · ${directorySyncState === 'loading'
               ? 'Syncing…'
               : directorySyncState === 'saving'
               ? 'Saving changes…'
               : directorySyncState === 'error'
               ? 'Offline cache'
-              : 'Synced with Supabase'}
+              : 'Synced'}
           </span>
         </div>
       </div>
@@ -624,7 +595,7 @@ export function AdminView(p) {
         : html`<div className="empty" style=${{ padding: '56px 16px' }}>
             <${Ic} n="users" s=${26} />
             <b>No matching users</b>
-            <span>No database users match the selected filters.</span>
+            <span>No workspace accounts match the selected filters.</span>
           </div>`}
     </${Fragment}>`}
 
@@ -743,92 +714,6 @@ export function AdminView(p) {
       onReactivateUser=${onReactivateUser}
       onOpenConfirm=${openConfirm}
     />
-
-    ${portalRoot &&
-    creatingCat &&
-    createPortal(
-      html`<div
-        className="qc-ov"
-        onMouseDown=${(e) => {
-          if (e.target === e.currentTarget) setCreatingCat(false);
-        }}
-        onKeyDown=${(e) => {
-          if (e.key === 'Escape') setCreatingCat(false);
-        }}
-      >
-        <form
-          className="qc-sheet"
-          role="dialog"
-          aria-modal="true"
-          aria-label="New Category"
-          onSubmit=${(e) => {
-            e.preventDefault();
-            if (!newCat.name.trim()) return;
-            addCategory();
-            setCreatingCat(false);
-          }}
-        >
-          <div className="qc-sh">
-            <button type="button" className="qc-sh-cancel" onClick=${() => setCreatingCat(false)}>Cancel</button>
-            <b>New Category</b>
-            <button type="submit" className="btn sm p qc-sh-save" disabled=${!newCat.name.trim()}>Create</button>
-          </div>
-          <div className="qc-cell">
-            <input
-              type="text"
-              placeholder="Category name (e.g. BIM Automation)"
-              value=${newCat.name}
-              onChange=${(e) => setNewCat({ ...newCat, name: e.target.value })}
-              autoFocus
-            />
-          </div>
-          <div className="qc-cell">
-            <div className="qc-row">
-              <span>Parent Space</span>
-              <${Select}
-                variant="field"
-                ariaLabel="Parent Space"
-                value=${newCat.parentId}
-                minMenuWidth=${210}
-                options=${[
-                  ...(isAdmin ? [['', 'Root (Level 1)']] : []),
-                  ...eligibleParents.map((c) => [c.id, c.path.join(' › ')]),
-                ]}
-                onChange=${(v) => setNewCat({ ...newCat, parentId: v })}
-              />
-            </div>
-            <div className="qc-row">
-              <span>Owner</span>
-              <${Select}
-                variant="field"
-                ariaLabel="Category Owner"
-                value=${newCat.owner}
-                minMenuWidth=${190}
-                options=${activeUsers
-                  .filter((u) => normRole(u.role) !== 'Guest' && normRole(u.role) !== 'Member')
-                  .map((u) => [u.name, u.name, false, null, ROLES[normRole(u.role)]])}
-                onChange=${(v) => setNewCat({ ...newCat, owner: v })}
-              />
-            </div>
-            <div className="qc-row">
-              <span>Visibility</span>
-              <${Select}
-                variant="field"
-                ariaLabel="Default Visibility"
-                value=${newCat.vis}
-                minMenuWidth=${160}
-                options=${[
-                  ['Internal', 'Internal', false, VIS.Internal[1]],
-                  ['Restricted', 'Restricted', false, VIS.Restricted[1]],
-                ]}
-                onChange=${(v) => setNewCat({ ...newCat, vis: v })}
-              />
-            </div>
-          </div>
-        </form>
-      </div>`,
-      portalRoot
-    )}
 
     <${InviteUserSheet}
       open=${inviting}

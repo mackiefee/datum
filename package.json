@@ -1,14 +1,15 @@
 {
-  "name": "knowledge-library",
+  "name": "datum",
   "version": "1.0.0",
   "private": true,
-  "description": "Internal BIM Knowledge Library with Notion-style editor, dependency graph, and visual link boards.",
+  "description": "Datum — Engineering knowledge base, BIM standards, tasks & notes, and Revit workflow workspace.",
   "scripts": {
     "dev": "next dev -p 8080",
     "build": "next build",
     "start": "next start -p 8080"
   },
   "dependencies": {
+    "dompurify": "^3.5.1",
     "htm": "^3.1.1",
     "mammoth": "^1.6.0",
     "next": "^15.1.0",

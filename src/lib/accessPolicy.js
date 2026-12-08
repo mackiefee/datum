@@ -35,22 +35,16 @@ export const AI_MODES = [
     description: 'Clear, helpful BIM & engineering assistant.',
   },
   {
-    id: 'rude',
-    label: 'Rude',
-    color: '#ff453a',
-    description: 'Sarcastic, grumpy BIM lead who roasts you while helping.',
-  },
-  {
-    id: 'rude_fandom',
-    label: 'Rude + Fandom',
-    color: '#ff2d55',
-    description: 'Toxic BIM lead obsessed with Anime, K-Pop & K-Dramas + fandom references.',
+    id: 'concise',
+    label: 'Concise',
+    color: '#30d158',
+    description: 'Short, direct technical answers with bullet points and exact specs.',
   },
   {
     id: 'fun',
     label: 'Fun',
     color: '#bf5af2',
-    description: 'Playful, witty & energetic with fun metaphors.',
+    description: 'Playful, witty & energetic with light engineering metaphors.',
   },
 ];
 
@@ -86,16 +80,8 @@ export const PUBLIC_CONSUMER_DOMAINS = [
 export const DEFAULT_ACCESS_POLICY = {
   enabled: true,
   mode: 'domain_or_whitelist',
-  allowedDomains: ['planit-inc.com', 'planit.studio'],
-  allowedEmails: [
-    'maf@planit-inc.com',
-    'mr.m.fedorenko@gmail.com',
-    'tuanf@planit-inc.com',
-    'vitalyik@planit-inc.com',
-    'iliak@planit-inc.com',
-    'juliya16k@gmail.com',
-    'aliumax.fe@gmail.com',
-  ],
+  allowedDomains: [],
+  allowedEmails: [],
   blockedEmails: [],
   includeDirectoryInWhitelist: false,
   requireDirectoryMembership: true,
@@ -122,7 +108,9 @@ export function normalizeDomain(raw) {
 
 export function normalizeEmail(raw) {
   const s = String(raw || '').trim().toLowerCase();
-  if (!s || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(s)) return '';
+  if (!s || s.length > 254 || !/^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i.test(s)) {
+    return '';
+  }
   return s;
 }
 
@@ -178,7 +166,6 @@ export function toPublicLoginPolicy(rawPolicy) {
     mode: p.mode,
     allowedDomains: p.allowedDomains,
     allowGuestPortal: p.allowGuestPortal,
-    userAiModes: p.userAiModes,
     updatedAt: p.updatedAt,
   };
 }

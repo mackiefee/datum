@@ -1,4 +1,5 @@
 import { ewMd } from './markdown.js';
+import { sanitizeHtml } from './sanitize.js';
 
 let webpSupported = null;
 function supportsWebp() {
@@ -57,8 +58,8 @@ export async function docxImport(file) {
     { arrayBuffer: buf },
     { styleMap: ["p[style-name='Title'] => h1:fresh", "p[style-name='Name'] => h1:fresh", "p[style-name='Subtitle'] => p:fresh"] }
   );
-  const d = document.createElement('div');
-  d.innerHTML = r.value;
+  const doc = new DOMParser().parseFromString(sanitizeHtml(r.value), 'text/html');
+  const d = doc.body;
   const imgs = {};
   for (const im of [...d.querySelectorAll('img')]) {
     const u = await shrinkU(im.getAttribute('src'));

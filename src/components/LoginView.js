@@ -32,14 +32,14 @@ const ThemeGlyph = ({ theme = 'dark' }) =>
 const LOCAL_DEV_PRESETS = [
   {
     id: 'local-dev-superadmin',
-    name: 'Maksym Fedorenko',
-    email: 'maf@planit-inc.com',
+    name: 'Local Developer',
+    email: 'dev@localhost.local',
     role: 'SuperAdmin',
-    title: 'Creator of Datum',
+    title: 'Workspace Admin',
     dept: 'VDC',
     provider: 'google',
     emailVerified: true,
-    avatar: makeGooglePhotoFallback('Maksym Fedorenko', '#0a84ff'),
+    avatar: makeGooglePhotoFallback('Local Developer', '#0a84ff'),
   },
 ];
 
@@ -71,14 +71,14 @@ const SHOWCASE_SLIDES = [
 ];
 
 function resolveActiveTheme() {
-  if (typeof document === 'undefined') return 'dark';
+  if (typeof document === 'undefined') return 'light';
   const ds = document.documentElement.dataset.theme;
   if (ds === 'light' || ds === 'dark') return ds;
   return typeof window !== 'undefined' &&
     window.matchMedia &&
-    window.matchMedia('(prefers-color-scheme: light)').matches
-    ? 'light'
-    : 'dark';
+    window.matchMedia('(prefers-color-scheme: dark)').matches
+    ? 'dark'
+    : 'light';
 }
 
 export function LoginView({ initialError = '', onSignedIn }) {
@@ -258,7 +258,7 @@ export function LoginView({ initialError = '', onSignedIn }) {
             type="button"
             className="gg-btn"
             disabled=${busy}
-            onClick=${() => {
+            onClick=${async () => {
               setErr('');
               setErrCode('');
               if (policy.isLocalDev) {
@@ -268,7 +268,7 @@ export function LoginView({ initialError = '', onSignedIn }) {
               }
               if (hasSupabaseAuth) {
                 setBusy(true);
-                const out = startSupabaseGoogleOAuth();
+                const out = await startSupabaseGoogleOAuth();
                 if (out && out.redirected) return;
                 setBusy(false);
               }
@@ -424,8 +424,8 @@ export function LoginView({ initialError = '', onSignedIn }) {
               >
                 <div className="av" style=${{ background: 'var(--fill2)', color: 'var(--text)' }}><${GoogleMark} /></div>
                 <div className="gg-acc-t">
-                  <b>Real Google OAuth Redirect</b>
-                  <small>Authenticate via Supabase Google provider</small>
+                  <b>Continue with Google</b>
+                  <small>Sign in with your Google account</small>
                 </div>
               </button>`}
             </div>`

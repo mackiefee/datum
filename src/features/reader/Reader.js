@@ -5,14 +5,19 @@ import { byId } from '../../data/spaces.js';
 import { TPL } from '../../data/templates.js';
 import { fmt, days } from '../../utils/format.js';
 import { esc, plain, md, ewTx, ewMd } from '../../utils/markdown.js';
+import { safeUrl, sanitizeHtml } from '../../utils/sanitize.js';
+
+const linkIdOf = (l) =>
+  Array.isArray(l) ? Number(l[0]) : l && typeof l === 'object' ? Number(l.to ?? l.id) : Number(l);
 import { shrink, docxImport } from '../../utils/docx.js';
 import { Ic } from '../../components/Icon.js';
 import { Pill, VisPill } from '../../components/Badge.js';
 import { ActionMenuButton, Select } from '../../components/Select.js';
 import { db } from '../../lib/db.js';
-import { NEWS_CATEGORIES } from '../../data/newsPosts.js';
+import { edgeClient } from '../../lib/edgeClient.js';
+import { NEWS_CATEGORIES } from '../../config/newsCategories.js';
 import { NEWS_TPL, estimateReadTime, extractLinkedDocIds, htmlToNewsMarkdown, resolveMediaUrl } from '../../utils/newsMarkdown.js';
-import { ArticleBlocksView } from '../feed/NewsfeedView.js';
+import { ArticleBlocksView } from '../feed/ArticleBlocksView.js';
 import { EW_TBL, EW_SL, EW_CL, TURN, BLOCK_LABELS, TEXT_COLORS, HL_COLORS, AI_ACTIONS, BlockGlyph } from '../editor/editorConfig.js';
 import { LocalImpactGraph } from '../graph/LocalImpactGraph.js';
 import { ChatMessages } from '../../components/ChatMessages.js';
@@ -146,6 +151,12 @@ export function Reader(p) {
   const lastRecBucketRef = useRef({ key: '' });
   const lastBodyRef = useRef(initialBodyText);
   const autoSaveTimerRef = useRef(null);
+  const inlinePatchTimerRef = useRef(null);
+  const pendingInlinePatchRef = useRef({});
+  const pendingBodyRef = useRef(null);
+  const scrollRafRef = useRef(0);
+  const pgRef = useRef(0);
+  const actRef = useRef('');
   const activeFieldRef = useRef(null);
   const rRef = useRef(r);
   rRef.current = r;
@@ -209,7 +220,7 @@ export function Reader(p) {
 
   const toDom = (s) => {
     const d = document.createElement('div');
-    d.innerHTML = md(s || '', { ...imgs, ...loc.current }).h || '<p><br></p>';
+    d.innerHTML = sanitizeHtml(md(s || '', { ...imgs, ...loc.current }).h) || '<p><br></p>';
     // Ensure accidental literal leading # prefixes on headings are stripped cleanly
     d.querySelectorAll('h1,h2,h3').forEach((h) => {
       if (h.firstChild && h.firstChild.nodeType === 3) {
@@ -330,13 +341,48 @@ export function Reader(p) {
     p.onInlineUpdate(rRef.current.id, enriched, options);
   };
 
+  const flushPendingReaderSaves = () => {
+    clearTimeout(inlinePatchTimerRef.current);
+    if (Object.keys(pendingInlinePatchRef.current).length > 0) {
+      const metaPatch = pendingInlinePatchRef.current;
+      pendingInlinePatchRef.current = {};
+      commitInlinePatch(metaPatch, { silent: true });
+    }
+    clearTimeout(autoSaveTimerRef.current);
+    if (pendingBodyRef.current !== null) {
+      const nextBody = pendingBodyRef.current;
+      pendingBodyRef.current = null;
+      commitInlinePatch({ body: nextBody }, { silent: true });
+      setSyncState('Saved');
+    }
+  };
+
+  const scheduleInlineMetaPatch = (patch) => {
+    Object.assign(pendingInlinePatchRef.current, patch);
+    setSyncState('Saving…');
+    clearTimeout(inlinePatchTimerRef.current);
+    inlinePatchTimerRef.current = setTimeout(() => {
+      const nextPatch = pendingInlinePatchRef.current;
+      pendingInlinePatchRef.current = {};
+      if (Object.keys(nextPatch).length > 0) {
+        commitInlinePatch(nextPatch, { silent: true });
+      }
+      if (pendingBodyRef.current === null) setSyncState('Saved');
+    }, 450);
+  };
+
   const scheduleAutoSave = (nextBody) => {
+    pendingBodyRef.current = nextBody;
     setSyncState('Saving…');
     clearTimeout(autoSaveTimerRef.current);
     autoSaveTimerRef.current = setTimeout(() => {
-      commitInlinePatch({ body: nextBody }, { silent: true });
+      const bodyToSave = pendingBodyRef.current;
+      pendingBodyRef.current = null;
+      if (bodyToSave !== null) {
+        commitInlinePatch({ body: bodyToSave }, { silent: true });
+      }
       setSyncState('Saved');
-    }, 220);
+    }, 650);
   };
 
   const sync = () => {
@@ -387,7 +433,18 @@ export function Reader(p) {
   }, [initialBodyText, isEditing, sourceMode]);
 
   useEffect(() => {
-    return () => clearTimeout(autoSaveTimerRef.current);
+    const onHide = () => {
+      if (typeof document === 'undefined' || document.visibilityState === 'hidden') flushPendingReaderSaves();
+    };
+    window.addEventListener('pagehide', flushPendingReaderSaves);
+    window.addEventListener('beforeunload', flushPendingReaderSaves);
+    document.addEventListener('visibilitychange', onHide);
+    return () => {
+      window.removeEventListener('pagehide', flushPendingReaderSaves);
+      window.removeEventListener('beforeunload', flushPendingReaderSaves);
+      document.removeEventListener('visibilitychange', onHide);
+      flushPendingReaderSaves();
+    };
   }, [r.id]);
 
   const topBlockOf = (node) => {
@@ -791,7 +848,7 @@ export function Reader(p) {
     setFbPop(null);
     sync();
   };
-  const applyAiAction = (key) => {
+  const applyAiAction = async (key) => {
     const rg = restoreRange();
     if (!rg) return;
     const raw = rg.toString();
@@ -807,32 +864,48 @@ export function Reader(p) {
       p.flash && p.flash('Formatted as inline code');
       return;
     }
-    let out = txt;
-    if (key === 'improve') {
-      out = txt
-        .replace(/\s+/g, ' ')
-        .replace(/\bshall be\b/gi, 'must be')
-        .replace(/\bshould make sure to\b/gi, 'must')
-        .replace(/^([a-z])/, (m, c) => c.toUpperCase());
-      if (out.length > 25 && !/[.!?]$/.test(out)) out += '.';
-    } else if (key === 'concise') {
-      out = txt
-        .replace(/\b(in order to|for the purpose of)\b/gi, 'to')
-        .replace(/\b(please make sure that|please note that|it is recommended that|make sure that)\s+/gi, '')
-        .replace(/\s+/g, ' ')
-        .trim()
-        .replace(/^([a-z])/, (m, c) => c.toUpperCase());
-    } else if (key === 'action') {
-      out = txt.replace(/^(we need to|users should|you should|please)\s+/i, '').trim();
-      out = out.replace(/^([a-z])/, (m, c) => c.toUpperCase());
-      if (!/^(Verify|Confirm|Check|Ensure|Submit|Review|Audit|Export|Configure|Run|Update)\b/.test(out)) {
-        out = 'Verify ' + out.charAt(0).toLowerCase() + out.slice(1);
+    const targetRange = rg.cloneRange();
+    p.flash && p.flash('Rewriting with AI…');
+    const res = await edgeClient.ai({
+      action: 'rewrite_selection',
+      mode: key,
+      selection: txt,
+      docTitle: r?.title || '',
+    });
+    if (res && res.blocked) {
+      p.flash && p.flash(res.error || 'AI rewrite unavailable');
+      return;
+    }
+    let out = String(res?.text || '').trim();
+    if (!out) {
+      out = txt;
+      if (key === 'improve') {
+        out = txt
+          .replace(/\s+/g, ' ')
+          .replace(/\bshall be\b/gi, 'must be')
+          .replace(/\bshould make sure to\b/gi, 'must')
+          .replace(/^([a-z])/, (m, c) => c.toUpperCase());
+        if (out.length > 25 && !/[.!?]$/.test(out)) out += '.';
+      } else if (key === 'concise') {
+        out = txt
+          .replace(/\b(in order to|for the purpose of)\b/gi, 'to')
+          .replace(/\b(please make sure that|please note that|it is recommended that|make sure that)\s+/gi, '')
+          .replace(/\s+/g, ' ')
+          .trim()
+          .replace(/^([a-z])/, (m, c) => c.toUpperCase());
+      } else if (key === 'action') {
+        out = txt.replace(/^(we need to|users should|you should|please)\s+/i, '').trim();
+        out = out.replace(/^([a-z])/, (m, c) => c.toUpperCase());
+        if (!/^(Verify|Confirm|Check|Ensure|Submit|Review|Audit|Export|Configure|Run|Update)\b/.test(out)) {
+          out = 'Verify ' + out.charAt(0).toLowerCase() + out.slice(1);
+        }
       }
     }
-    rg.deleteContents();
-    rg.insertNode(document.createTextNode(out));
+    if (!ed.current || !ed.current.contains(targetRange.commonAncestorContainer)) return;
+    targetRange.deleteContents();
+    targetRange.insertNode(document.createTextNode(out));
     sync();
-    p.flash && p.flash('AI applied to selection');
+    p.flash && p.flash(res?.llm ? 'AI rewrote selection' : 'Updated selection');
   };
   const link = () => {
     closeMenus('lk');
@@ -1248,9 +1321,9 @@ export function Reader(p) {
     setWiki(null);
     sync();
     const curLinks = Array.isArray(r.links) ? r.links : [];
-    const alreadyLinked = curLinks.some((l) => (typeof l === 'object' ? l.to === doc.id : l === doc.id));
+    const alreadyLinked = curLinks.some((l) => linkIdOf(l) === doc.id);
     if (!alreadyLinked && doc.id !== r.id) {
-      updateMetaField({ links: [...curLinks, { to: doc.id, kind: 'soft' }] });
+      updateMetaField({ links: [...curLinks, [doc.id, 'soft']] });
     }
   };
 
@@ -1707,6 +1780,7 @@ export function Reader(p) {
     }
     if (mod && e.key.toLowerCase() === 'k') {
       e.preventDefault();
+      e.stopPropagation();
       link();
     }
     if (mod && e.shiftKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
@@ -1823,15 +1897,21 @@ export function Reader(p) {
       ? 'Restricted Space'
       : cat
       ? cat.path.join(' › ')
-      : 'Knowledge Library';
+      : 'Datum';
 
   const hasImpact = useMemo(() => {
-    if ((r.links || []).some(([toId]) => toId !== r.id && res.some((x) => x.id === toId))) return true;
+    if (
+      (r.links || []).some((l) => {
+        const toId = linkIdOf(l);
+        return toId !== r.id && res.some((x) => x.id === toId);
+      })
+    )
+      return true;
     if (isNews) return false;
     return res.some(
       (x) =>
         x.id !== r.id &&
-        ((x.links || []).some(([toId]) => toId === r.id) ||
+        ((x.links || []).some((l) => linkIdOf(l) === r.id) ||
           x.node === r.node ||
           (x.tags || []).some((t) => (r.tags || []).includes(t)))
     );
@@ -1843,22 +1923,33 @@ export function Reader(p) {
     [activeHeadingList, hasImpact]
   );
 
-  // Deterministic scroll-spy & top reading bar
+  // Deterministic scroll-spy & top reading bar (rAF-throttled)
   useEffect(() => {
     const updateScroll = () => {
+      scrollRafRef.current = 0;
       const d = document.documentElement;
       const maxScroll = d.scrollHeight - d.clientHeight;
       const nextPg = maxScroll > 20 ? Math.min(1, Math.max(0, d.scrollTop / maxScroll)) : 1;
-      setPg(nextPg);
+      if (Math.round(nextPg * 100) !== Math.round(pgRef.current * 100)) {
+        pgRef.current = nextPg;
+        setPg(nextPg);
+      }
 
       if (!tocItems.length) {
-        setAct('');
+        if (actRef.current !== '') {
+          actRef.current = '';
+          setAct('');
+        }
         return;
       }
       if (Date.now() < clickLockRef.current) return;
 
       if (maxScroll > 20 && d.scrollTop + d.clientHeight >= d.scrollHeight - 24) {
-        setAct(tocItems[tocItems.length - 1].id);
+        const lastId = tocItems[tocItems.length - 1].id;
+        if (actRef.current !== lastId) {
+          actRef.current = lastId;
+          setAct(lastId);
+        }
         return;
       }
 
@@ -1869,12 +1960,20 @@ export function Reader(p) {
         if (el.getBoundingClientRect().top <= 145) currentId = t.id;
         else break;
       }
-      setAct(currentId);
+      if (actRef.current !== currentId) {
+        actRef.current = currentId;
+        setAct(currentId);
+      }
     };
 
-    const rafId = requestAnimationFrame(updateScroll);
-    window.addEventListener('scroll', updateScroll, { passive: true });
-    window.addEventListener('resize', updateScroll, { passive: true });
+    const scheduleScroll = () => {
+      if (scrollRafRef.current) return;
+      scrollRafRef.current = requestAnimationFrame(updateScroll);
+    };
+
+    scheduleScroll();
+    window.addEventListener('scroll', scheduleScroll, { passive: true });
+    window.addEventListener('resize', scheduleScroll, { passive: true });
     const k = (e) => {
       if (e.key === 'Escape') {
         if (document.querySelector('.insp-dr, .qc-ov, .asel-menu, .pdl-pub')) return;
@@ -2158,8 +2257,8 @@ export function Reader(p) {
           </div>`}
 
           ${!canEditItem &&
-          (r.url
-            ? html`<a className="btn sm p" href=${r.url} target="_blank" rel="noopener noreferrer">
+          (safeUrl(r.url, { allowMailto: false })
+            ? html`<a className="btn sm p" href=${safeUrl(r.url, { allowMailto: false })} target="_blank" rel="noopener noreferrer">
                 <${Ic} n="openx" s=${13} /> Open
               </a>`
             : html`<button
@@ -2227,11 +2326,12 @@ export function Reader(p) {
                       onClick: () => p.onAddTaskForDoc(r, curSec ? { id: curSec.id, title: curSec.t } : null),
                     },
                   canEditItem &&
-                    r.url && {
+                    safeUrl(r.url, { allowMailto: false }) && {
                       key: 'open-url',
                       label: 'Open External Link',
                       icon: 'openx',
-                      onClick: () => window.open(r.url, '_blank', 'noopener,noreferrer'),
+                      onClick: () =>
+                        window.open(safeUrl(r.url, { allowMailto: false }), '_blank', 'noopener,noreferrer'),
                     },
                 ],
               },
@@ -2372,11 +2472,12 @@ export function Reader(p) {
                 }}
                 onBlur=${() => {
                   activeFieldRef.current = null;
+                  flushPendingReaderSaves();
                 }}
                 onChange=${(e) => {
                   const val = e.target.value.replace(/\r?\n/g, '');
                   setTitleVal(val);
-                  commitInlinePatch({ title: val }, { silent: true });
+                  scheduleInlineMetaPatch({ title: val });
                 }}
                 onKeyDown=${(e) => {
                   if (e.key === 'Enter') {
@@ -2408,11 +2509,12 @@ export function Reader(p) {
                 }}
                 onBlur=${() => {
                   activeFieldRef.current = null;
+                  flushPendingReaderSaves();
                 }}
                 onChange=${(e) => {
                   const val = e.target.value;
                   setDescVal(val);
-                  commitInlinePatch({ desc: val }, { silent: true });
+                  scheduleInlineMetaPatch({ desc: val });
                 }}
                 onKeyDown=${(e) => {
                   if (e.key === 'Enter' && !e.shiftKey) {
@@ -2521,8 +2623,9 @@ export function Reader(p) {
                           document.execCommand('insertText', false, tx);
                           return;
                         }
-                        const u = tx.trim();
-                        if (/^https?:\/\/\S+\.(?:png|jpe?g|webp|gif|svg)(?:\?\S*)?$/i.test(u)) {
+                        const rawTrim = tx.trim();
+                        const u = safeUrl(rawTrim, { allowMailto: false, allowUtk: true });
+                        if (u && /^https?:\/\/\S+\.(?:png|jpe?g|webp|gif)(?:\?\S*)?$/i.test(u)) {
                           put(
                             '<figure contenteditable="false"><img src="' +
                               esc(u) +
@@ -2531,15 +2634,15 @@ export function Reader(p) {
                           );
                           return;
                         }
-                        if (/^https?:\/\/\S+$/.test(u)) {
+                        if (u && /^(?:https?:\/\/|utk:\/\/open\?)/i.test(u)) {
                           const s = getSelection();
                           if (s.rangeCount && !s.isCollapsed) document.execCommand('createLink', false, u);
                           else document.execCommand('insertHTML', false, '<a href="' + esc(u) + '">' + esc(u) + '</a>');
                           sync();
                           return;
                         }
-                        if (/\n/.test(u) && /^(#{1,3} |[-*] |\d+\. |> |```|\|)/m.test(u)) {
-                          put(toDom(u).innerHTML);
+                        if (/\n/.test(rawTrim) && /^(#{1,3} |[-*] |\d+\. |> |```|\|)/m.test(rawTrim)) {
+                          put(sanitizeHtml(toDom(rawTrim).innerHTML));
                           return;
                         }
                         document.execCommand('insertText', false, tx);
@@ -2605,7 +2708,7 @@ export function Reader(p) {
                   li && p.togChk && p.togChk(r.id, +li.dataset.k);
                 }
               }}
-              dangerouslySetInnerHTML=${{ __html: m.h }}
+              dangerouslySetInnerHTML=${{ __html: sanitizeHtml(m.h) }}
             ></div>`
           : html`<div className="empty"><b>Document is empty</b><span>Ask an author or Category Owner to populate content.</span></div>`}
 

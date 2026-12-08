@@ -1,9 +1,14 @@
 import { SEED } from '../../../../data/seed.js';
 import {
   authenticateEdgeRequest,
+  buildTreeCatMap,
+  canServerViewItem,
   getSupabaseAdmin,
+  isEditorOrAbove,
   mapDbRole,
+  safeServerError,
 } from '../../../../lib/edgeAuth.js';
+import { safeUrl } from '../../../../utils/sanitizeCore.js';
 
 export const runtime = 'edge';
 
@@ -71,12 +76,13 @@ function cleanHumanDesc(rawDesc = '', code = '') {
   return d;
 }
 
-async function resolveRevitCaller(req, { requireAuth = false } = {}) {
+async function resolveRevitCaller(req, { requireAuth = false, allowLegacyLookup = false } = {}) {
   const admin = getSupabaseAdmin();
   const auth = await authenticateEdgeRequest(req, admin, {
     allowGuest: !requireAuth,
     allowUnauthenticatedGuest: !requireAuth,
     allowRevitScope: true,
+    allowLegacyLookupScope: allowLegacyLookup,
     forcePolicyRefresh: true,
   });
   if (!auth.ok) {
@@ -102,6 +108,8 @@ async function resolveRevitCaller(req, { requireAuth = false } = {}) {
   return {
     ok: true,
     admin,
+    caller: auth.caller,
+    dbRole: auth.caller.role,
     role: appRole,
     userId: auth.caller.id || null,
     email: String(auth.caller.email || '').trim().toLowerCase(),
@@ -117,29 +125,30 @@ async function resolveRevitCaller(req, { requireAuth = false } = {}) {
   };
 }
 
-function filterByRole(items, role) {
-  return (items || []).filter((r) => {
-    if (!r) return false;
-    const st = r.status || r.st || 'Approved';
-    const vis = r.vis || 'Internal';
-    if (st === 'Deleted') return false;
-    if (st !== 'Approved' && !['Admin', 'SuperAdmin', 'Editor'].includes(role)) return false;
-    if (role === 'Guest' && (vis !== 'Public' || st !== 'Approved')) return false;
-    return true;
-  });
-}
-
-async function fetchTeamScripts(admin, role) {
+async function fetchTeamScripts(admin, authCtx) {
   let rawItems = null;
+  let catMap = null;
+  let shares = [];
   if (admin) {
     try {
       const query =
-        role === 'Guest'
+        authCtx.role === 'Guest'
           ? `${admin.url}/rest/v1/shared_catalog_items?status=eq.Approved&vis=eq.Public&select=id,data,status,vis&order=id.desc`
           : `${admin.url}/rest/v1/shared_catalog_items?status=neq.Deleted&select=id,data,status,vis&order=id.desc`;
-      const res = await fetch(query, { headers: admin.headers, cache: 'no-store' });
+      const [res, metaRes] = await Promise.all([
+        fetch(query, { headers: admin.headers, cache: 'no-store' }),
+        fetch(`${admin.url}/rest/v1/shared_workspace_meta?key=in.(categories_tree,direct_shares)&select=key,data`, {
+          headers: admin.headers,
+          cache: 'no-store',
+        }),
+      ]);
       if (res.ok) {
         const rows = await res.json();
+        const metaRows = metaRes.ok ? await metaRes.json() : [];
+        const treeRow = Array.isArray(metaRows) ? metaRows.find((m) => m.key === 'categories_tree') : null;
+        const sharesRow = Array.isArray(metaRows) ? metaRows.find((m) => m.key === 'direct_shares') : null;
+        catMap = buildTreeCatMap(treeRow?.data || []);
+        shares = Array.isArray(sharesRow?.data) ? sharesRow.data : [];
         if (Array.isArray(rows)) {
           rawItems = rows.map((row) => ({
             ...(row.data || {}),
@@ -153,15 +162,16 @@ async function fetchTeamScripts(admin, role) {
       rawItems = null;
     }
   }
-  const sourceList = rawItems !== null ? rawItems : role === 'Guest' ? [] : SEED;
-  const visible = filterByRole(sourceList, role);
+  const sourceList = rawItems !== null ? rawItems : authCtx.role === 'Guest' ? [] : SEED;
+  const visible = sourceList.filter((r) => canServerViewItem(r, authCtx.caller, catMap, shares));
 
   const out = [];
   for (const r of visible) {
     const isScriptType = r.type === 'script' || r.type === 'service';
     if (!isScriptType) continue;
     const code = extractTeamCode(r);
-    if (!code && !r.url) continue;
+    const safeItemUrl = safeUrl(r.url || '', { allowUtk: true });
+    if (!code && !safeItemUrl) continue;
     const lineCount = code ? code.split(/\r?\n/).length : 0;
     const sizeBytes = code ? enc.encode(code).length : 0;
     out.push({
@@ -180,7 +190,7 @@ async function fetchTeamScripts(admin, role) {
       lineCount,
       sizeBytes,
       code,
-      url: String(r.url || ''),
+      url: safeItemUrl,
       webUrl: `/?view=scripts`,
     });
   }
@@ -212,7 +222,8 @@ async function fetchPersonalScripts(admin, email) {
       const kind = String(row.kind || 'link');
       if (!['script', 'snippet', 'tool'].includes(kind)) continue;
       const code = String(row.notes || '').trim();
-      if (!code && !row.url) continue;
+      const safeRowUrl = safeUrl(row.url || '', { allowUtk: true });
+      if (!code && !safeRowUrl) continue;
       const owner = String(row.owner_email || '').trim().toLowerCase();
       const isShared = Boolean(owner && owner !== email);
       const lineCount = code ? code.split(/\r?\n/).length : 0;
@@ -234,7 +245,7 @@ async function fetchPersonalScripts(admin, email) {
         lineCount,
         sizeBytes,
         code,
-        url: String(row.url || ''),
+        url: safeRowUrl,
         webUrl: `/?view=scripts`,
       });
     }
@@ -245,7 +256,7 @@ async function fetchPersonalScripts(admin, email) {
 }
 
 export async function GET(req) {
-  const auth = await resolveRevitCaller(req, { requireAuth: false });
+  const auth = await resolveRevitCaller(req, { requireAuth: false, allowLegacyLookup: true });
   if (!auth.ok) {
     return jsonResp(
       { ok: false, error: auth.error, accessDenied: Boolean(auth.accessDenied), code: auth.code || '' },
@@ -256,7 +267,7 @@ export async function GET(req) {
   const metaOnly = url.searchParams.get('metaOnly') === '1';
 
   const [teamScripts, personalScripts] = await Promise.all([
-    fetchTeamScripts(auth.admin, auth.role),
+    fetchTeamScripts(auth.admin, auth),
     auth.email && auth.role !== 'Guest' ? fetchPersonalScripts(auth.admin, auth.email) : Promise.resolve([]),
   ]);
 
@@ -274,7 +285,7 @@ export async function GET(req) {
 }
 
 export async function POST(req) {
-  const auth = await resolveRevitCaller(req, { requireAuth: true });
+  const auth = await resolveRevitCaller(req, { requireAuth: true, allowLegacyLookup: false });
   if (!auth.ok) {
     return jsonResp(
       { ok: false, error: auth.error, accessDenied: Boolean(auth.accessDenied), code: auth.code || '' },
@@ -282,19 +293,23 @@ export async function POST(req) {
     );
   }
   if (!auth.admin) {
-    return jsonResp({ ok: false, error: 'Supabase admin is not configured' }, 503);
+    return jsonResp({ ok: false, error: 'Database not configured' }, 503);
   }
 
   try {
     const body = await req.json();
     const title = String(body?.title || '').trim().replace(/\.py$/i, '');
-    const code = String(body?.code || '').slice(0, 1500000);
+    const code = String(body?.code || '').slice(0, 500_000);
     const project = String(body?.project || 'General').trim() || 'General';
     const scope = body?.scope === 'mine' ? 'mine' : 'team';
     const rawDesc = String(body?.desc || '').trim();
 
     if (!title || !code.trim()) {
       return jsonResp({ ok: false, error: 'Script title and Python code are required' }, 400);
+    }
+
+    if (scope === 'team' && !isEditorOrAbove(auth.dbRole)) {
+      return jsonResp({ ok: false, error: 'Editors or Admins are required to publish team scripts' }, 403);
     }
 
     const lineCount = code.split(/\r?\n/).length;
@@ -321,8 +336,7 @@ export async function POST(req) {
         body: JSON.stringify(payload),
       });
       if (!insRes.ok) {
-        const errTxt = await insRes.text().catch(() => '');
-        return jsonResp({ ok: false, error: `Failed to save personal script (${insRes.status}): ${errTxt.slice(0, 120)}` }, 502);
+        return jsonResp({ ok: false, error: 'Failed to save personal script' }, 502);
       }
       const rows = await insRes.json();
       const row = Array.isArray(rows) ? rows[0] : null;
@@ -349,8 +363,8 @@ export async function POST(req) {
       });
     }
 
-    // Default: publish to Team Scripts & Links (shared_catalog_items)
-    const itemId = Date.now();
+    // Publish to Team Scripts & Links (shared_catalog_items — matches 0009 schema: id, status, vis, data, updated_at)
+    const itemId = Date.now() * 100 + Math.floor(Math.random() * 100);
     const fullBody = [
       rawDesc || headerDesc ? rawDesc || headerDesc : '',
       '```python\n' + code + '\n```',
@@ -402,13 +416,11 @@ export async function POST(req) {
         vis: 'Internal',
         data: itemData,
         updated_at: new Date().toISOString(),
-        updated_by: auth.email,
       }),
     });
 
     if (!upRes.ok) {
-      const errTxt = await upRes.text().catch(() => '');
-      return jsonResp({ ok: false, error: `Failed to publish team script (${upRes.status}): ${errTxt.slice(0, 120)}` }, 502);
+      return jsonResp({ ok: false, error: 'Failed to publish team script' }, 502);
     }
 
     return jsonResp({
@@ -433,6 +445,6 @@ export async function POST(req) {
       },
     });
   } catch (e) {
-    return jsonResp({ ok: false, error: e.message || 'Failed to save script' }, 400);
+    return safeServerError(e, 'revit/scripts/POST', 400);
   }
 }

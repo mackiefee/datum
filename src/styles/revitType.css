@@ -226,3 +226,31 @@
   padding-top: 0;
   border-top: 0;
 }
+
+@media (max-width: 768px) {
+  .rt-wrap {
+    padding: 10px 0 40px;
+  }
+  .rt-hero {
+    padding: 16px;
+    border-radius: 18px;
+  }
+  .rt-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .rt-params {
+    grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  }
+  .rt-tabs-bar {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    padding-bottom: 2px;
+  }
+  .rt-tabs-bar::-webkit-scrollbar {
+    display: none;
+  }
+  .rt-tabs-bar > * {
+    flex: none;
+  }
+}

@@ -2,8 +2,11 @@ import { IMG0, SEED } from '../../../../data/seed.js';
 import { ASSEMBLIES_3D, matchAssemblyForRevit } from '../../../../data/assemblies3d.js';
 import {
   authenticateEdgeRequest,
+  buildTreeCatMap,
+  canServerViewItem,
   getSupabaseAdmin,
   mapDbRole,
+  safeServerError,
 } from '../../../../lib/edgeAuth.js';
 
 export const runtime = 'edge';
@@ -30,13 +33,12 @@ const CATEGORY_BOOSTS = {
 };
 
 function extractKeyRules(body = '') {
-  const lines = String(body)
+  return String(body)
     .split(/\r?\n/)
     .map((l) => l.trim())
     .filter((l) => /^[-*•]\s+/.test(l) && l.length > 14 && !l.includes('img:'))
     .slice(0, 3)
     .map((l) => l.replace(/^[-*•]\s+/, '').replace(/\*\*/g, '').replace(/`/g, '').slice(0, 140));
-  return lines;
 }
 
 function extractFirstImage(body = '') {
@@ -58,6 +60,7 @@ async function resolveRevitCaller(req) {
     allowGuest: true,
     allowUnauthenticatedGuest: true,
     allowRevitScope: true,
+    allowLegacyLookupScope: true,
     forcePolicyRefresh: true,
   });
   if (!auth.ok) {
@@ -76,45 +79,48 @@ async function resolveRevitCaller(req) {
   return {
     ok: true,
     admin,
+    caller: auth.caller,
     role: appRole,
     user: appRole === 'Guest' ? null : { name: auth.caller.name, email: auth.caller.email, role: appRole },
   };
 }
 
-async function fetchLiveStandards(admin, role) {
-  if (!admin) return null;
+async function fetchLiveStandardsAndMeta(admin, role) {
+  if (!admin) return { items: null, catMap: null, shares: [] };
   try {
     const query =
       role === 'Guest'
         ? `${admin.url}/rest/v1/shared_catalog_items?status=eq.Approved&vis=eq.Public&select=id,data,status,vis&order=id.desc`
         : `${admin.url}/rest/v1/shared_catalog_items?status=neq.Deleted&select=id,data,status,vis&order=id.desc`;
-    const res = await fetch(query, { headers: admin.headers, cache: 'no-store' });
-    if (!res.ok) return null;
+    const [res, metaRes] = await Promise.all([
+      fetch(query, { headers: admin.headers, cache: 'no-store' }),
+      fetch(`${admin.url}/rest/v1/shared_workspace_meta?key=in.(categories_tree,direct_shares)&select=key,data`, {
+        headers: admin.headers,
+        cache: 'no-store',
+      }),
+    ]);
+    if (!res.ok) return { items: null, catMap: null, shares: [] };
     const rows = await res.json();
-    if (!Array.isArray(rows)) return null;
-    return rows.map((row) => ({
-      ...(row.data || {}),
-      id: row.id,
-      status: row.status || (row.data && row.data.status) || 'Draft',
-      vis: row.vis || (row.data && row.data.vis) || 'Internal',
-    }));
+    const metaRows = metaRes.ok ? await metaRes.json() : [];
+    const treeRow = Array.isArray(metaRows) ? metaRows.find((m) => m.key === 'categories_tree') : null;
+    const sharesRow = Array.isArray(metaRows) ? metaRows.find((m) => m.key === 'direct_shares') : null;
+    if (!Array.isArray(rows)) return { items: null, catMap: null, shares: [] };
+    return {
+      items: rows.map((row) => ({
+        ...(row.data || {}),
+        id: row.id,
+        status: row.status || (row.data && row.data.status) || 'Draft',
+        vis: row.vis || (row.data && row.data.vis) || 'Internal',
+      })),
+      catMap: buildTreeCatMap(treeRow?.data || []),
+      shares: Array.isArray(sharesRow?.data) ? sharesRow.data : [],
+    };
   } catch {
-    return null;
+    return { items: null, catMap: null, shares: [] };
   }
 }
 
-function filterByRole(items, role) {
-  return items.filter((r) => {
-    const st = r.status || r.st || 'Approved';
-    const vis = r.vis || 'Internal';
-    if (st === 'Deleted') return false;
-    if (st !== 'Approved' && !['Admin', 'SuperAdmin', 'Editor'].includes(role)) return false;
-    if (role === 'Guest' && (vis !== 'Public' || st !== 'Approved')) return false;
-    return true;
-  });
-}
-
-async function runLookup(admin, { category = '', family = '', typeName = '', params = {}, query = '' }, role) {
+async function runLookup(admin, { category = '', family = '', typeName = '', params = {}, query = '' }, authCtx) {
   const paramStr =
     params && typeof params === 'object'
       ? Object.entries(params)
@@ -127,9 +133,9 @@ async function runLookup(admin, { category = '', family = '', typeName = '', par
   const catKey = String(category || '').trim().toLowerCase();
   const catBoosts = CATEGORY_BOOSTS[catKey] || [];
 
-  const liveItems = await fetchLiveStandards(admin, role);
-  const sourceList = liveItems !== null ? liveItems : role === 'Guest' ? [] : SEED;
-  const visible = filterByRole(sourceList, role);
+  const live = await fetchLiveStandardsAndMeta(admin, authCtx.role);
+  const sourceList = live.items !== null ? live.items : authCtx.role === 'Guest' ? [] : SEED;
+  const visible = sourceList.filter((r) => canServerViewItem(r, authCtx.caller, live.catMap, live.shares));
 
   const scored = visible
     .map((doc) => {
@@ -192,8 +198,8 @@ async function runLookup(admin, { category = '', family = '', typeName = '', par
 
   return {
     ok: true,
-    source: liveItems !== null ? 'supabase' : role === 'Guest' ? 'none' : 'seed',
-    role,
+    source: live.items !== null ? 'supabase' : authCtx.role === 'Guest' ? 'none' : 'seed',
+    role: authCtx.role,
     context: { category, family, typeName, query },
     revitType,
     assembly3d: assemblies.map((a) => ({
@@ -220,31 +226,35 @@ export async function POST(req) {
       );
     }
     const body = await req.json();
-    const result = await runLookup(auth.admin, body || {}, auth.role);
+    const result = await runLookup(auth.admin, body || {}, auth);
     return jsonResp({ ...result, user: auth.user });
   } catch (e) {
-    return jsonResp({ ok: false, error: e.message || 'Lookup failed' }, 400);
+    return safeServerError(e, 'revit/lookup/POST', 400);
   }
 }
 
 export async function GET(req) {
-  const auth = await resolveRevitCaller(req);
-  if (!auth.ok) {
-    return jsonResp(
-      { ok: false, error: auth.error, accessDenied: Boolean(auth.accessDenied), code: auth.code || '' },
-      auth.status
+  try {
+    const auth = await resolveRevitCaller(req);
+    if (!auth.ok) {
+      return jsonResp(
+        { ok: false, error: auth.error, accessDenied: Boolean(auth.accessDenied), code: auth.code || '' },
+        auth.status
+      );
+    }
+    const url = new URL(req.url);
+    const result = await runLookup(
+      auth.admin,
+      {
+        category: url.searchParams.get('category') || '',
+        family: url.searchParams.get('family') || '',
+        typeName: url.searchParams.get('typeName') || '',
+        query: url.searchParams.get('query') || '',
+      },
+      auth
     );
+    return jsonResp({ ...result, user: auth.user });
+  } catch (e) {
+    return safeServerError(e, 'revit/lookup/GET', 400);
   }
-  const url = new URL(req.url);
-  const result = await runLookup(
-    auth.admin,
-    {
-      category: url.searchParams.get('category') || '',
-      family: url.searchParams.get('family') || '',
-      typeName: url.searchParams.get('typeName') || '',
-      query: url.searchParams.get('query') || '',
-    },
-    auth.role
-  );
-  return jsonResp({ ...result, user: auth.user });
 }

@@ -660,12 +660,12 @@ export function SortPopover({
 }
 
 function readResolvedTheme() {
-  if (typeof document === "undefined") return "dark";
+  if (typeof document === "undefined") return "light";
   const ds = document.documentElement.dataset.theme;
   if (ds === "dark" || ds === "light") return ds;
-  return typeof window !== "undefined" && window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches
-    ? "light"
-    : "dark";
+  return typeof window !== "undefined" && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches
+    ? "dark"
+    : "light";
 }
 
 /**
@@ -754,7 +754,7 @@ export function UserSwitcher({
             <b>${cur.name}</b>
             <small>${cur.email || (authClaims && authClaims.email) || ROLES[curRole]}</small>
           </div>
-          ${cur.emailVerified && html`<span className="tm-gbadge" title="Google OAuth Verified">G</span>`}
+          ${cur.emailVerified && html`<span className="tm-gbadge" title="Verified Google account">G</span>`}
         </div>
         <div className="usr-role-row">
           <span className="usr-role-pill">${ROLES[curRole] || curRole}</span>

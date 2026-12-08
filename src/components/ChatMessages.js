@@ -1,5 +1,6 @@
 import { html, useState } from '../lib/react.js';
 import { CITE, DC, TY } from '../config/constants.js';
+import { safeUrl } from '../utils/sanitizeCore.js';
 import { Ic } from './Icon.js';
 
 function renderInlineWithCitations(text, sources, onSelectSource, keyPrefix = 'in') {
@@ -26,7 +27,9 @@ function renderInlineWithCitations(text, sources, onSelectSource, keyPrefix = 'i
             key=${`${keyPrefix}-ct-${sIdx}-${i}`}
             className="kspace-cite-sup"
             onClick=${() => {
-              const s = sources && sources[Number(chunk) - 1];
+              const s =
+                (sources || []).find((item) => Number(item?.index) === Number(chunk)) ||
+                (sources && sources[Number(chunk) - 1]);
               if (s && onSelectSource) onSelectSource(s);
             }}
           >[${chunk}]</sup>`
@@ -224,10 +227,10 @@ export function ChatMessages({
               <span>${msg.actions.namingCode ? 'Naming Studio' : 'Naming Studio'}</span>
             </button>`}
 
-            ${primaryExtUrl &&
+            ${primaryExtUrl && safeUrl(primaryExtUrl.url, { allowMailto: false }) &&
             html`<a
               className="chat-ctx-pill"
-              href=${primaryExtUrl.url}
+              href=${safeUrl(primaryExtUrl.url, { allowMailto: false })}
               target="_blank"
               rel="noopener noreferrer"
             >

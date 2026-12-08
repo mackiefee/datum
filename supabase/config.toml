@@ -30,7 +30,7 @@ enable_signup = true
 verify_jwt = true
 
 [functions.public-share]
-verify_jwt = false
+verify_jwt = true
 
 [functions.governance-cron]
 verify_jwt = true

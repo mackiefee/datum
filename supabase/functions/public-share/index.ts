@@ -1,14 +1,48 @@
 // Planit Data Library — Supabase Edge Function: Public Share Preflight & Sanitizer
 // Implements Section 17 security rules: Approved-only, attachment allow-list, and internal link stripping.
 
-const corsHeaders = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
-};
+const DEFAULT_ALLOWED_ORIGINS = [
+  "https://datum.planit.studio",
+  "http://localhost:3000",
+  "http://127.0.0.1:3000",
+];
+
+function getCorsHeaders(req: Request): Record<string, string> {
+  const configured = (Deno.env.get("ALLOWED_ORIGINS") || "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const allowlist = configured.length ? configured : DEFAULT_ALLOWED_ORIGINS;
+  const origin = req.headers.get("origin") || "";
+  const allowedOrigin = allowlist.includes(origin) ? origin : allowlist[0];
+  return {
+    "Access-Control-Allow-Origin": allowedOrigin,
+    "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+    "Vary": "Origin",
+  };
+}
+
+function parseLink(l: unknown): [number, string] {
+  if (Array.isArray(l)) return [Number(l[0]), String(l[1] || "soft")];
+  if (l && typeof l === "object") {
+    const o = l as { to?: unknown; id?: unknown; kind?: unknown };
+    return [Number(o.to ?? o.id), String(o.kind || "soft")];
+  }
+  return [Number(l), "soft"];
+}
 
 Deno.serve(async (req: Request) => {
+  const corsHeaders = getCorsHeaders(req);
   if (req.method === "OPTIONS") {
     return new Response("ok", { headers: corsHeaders });
+  }
+
+  const authHeader = req.headers.get("authorization") || "";
+  if (!/^Bearer\s+\S{10,}$/i.test(authHeader)) {
+    return new Response(JSON.stringify({ error: "Missing or invalid authorization token" }), {
+      status: 401,
+      headers: { ...corsHeaders, "Content-Type": "application/json" },
+    });
   }
 
   try {
@@ -31,7 +65,8 @@ Deno.serve(async (req: Request) => {
 
     // Inspect outgoing links to see which point to non-public internal items
     const nonPublicLinks = (item.links || [])
-      .map(([targetId, kind]: [number, string]) => {
+      .map((l: unknown) => {
+        const [targetId, kind] = parseLink(l);
         const target = allItems.find((x: { id: number }) => x.id === targetId);
         return target ? { id: target.id, title: target.title, kind, vis: target.vis || "Internal" } : null;
       })
@@ -68,7 +103,8 @@ Deno.serve(async (req: Request) => {
           upd: item.upd,
           tags: item.tags || [],
           publicLinks: (item.links || [])
-            .map(([tid, kind]: [number, string]) => {
+            .map((l: unknown) => {
+              const [tid, kind] = parseLink(l);
               const t = allItems.find((x: { id: number }) => x.id === tid);
               return t ? { id: t.id, title: t.title, kind, clickable: t.vis === "Public" && t.status === "Approved" } : null;
             })
@@ -89,7 +125,8 @@ Deno.serve(async (req: Request) => {
       { headers: { ...corsHeaders, "Content-Type": "application/json" } }
     );
   } catch (err) {
-    return new Response(JSON.stringify({ error: String(err) }), {
+    console.error("[public-share] error:", err);
+    return new Response(JSON.stringify({ error: "Request processing failed" }), {
       status: 400,
       headers: { ...corsHeaders, "Content-Type": "application/json" },
     });

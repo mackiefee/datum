@@ -1,17 +1,51 @@
 // Planit Data Library — Supabase Edge Function: Content Governance Scanner
 // Detects stale items, missing summaries, duplicate URLs/titles, broken hard dependencies, and reading compliance.
 
-const corsHeaders = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
-};
+const DEFAULT_ALLOWED_ORIGINS = [
+  "https://datum.planit.studio",
+  "http://localhost:3000",
+  "http://127.0.0.1:3000",
+];
+
+function getCorsHeaders(req: Request): Record<string, string> {
+  const configured = (Deno.env.get("ALLOWED_ORIGINS") || "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const allowlist = configured.length ? configured : DEFAULT_ALLOWED_ORIGINS;
+  const origin = req.headers.get("origin") || "";
+  const allowedOrigin = allowlist.includes(origin) ? origin : allowlist[0];
+  return {
+    "Access-Control-Allow-Origin": allowedOrigin,
+    "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+    "Vary": "Origin",
+  };
+}
+
+function parseLink(l: unknown): [number, string] {
+  if (Array.isArray(l)) return [Number(l[0]), String(l[1] || "soft")];
+  if (l && typeof l === "object") {
+    const o = l as { to?: unknown; id?: unknown; kind?: unknown };
+    return [Number(o.to ?? o.id), String(o.kind || "soft")];
+  }
+  return [Number(l), "soft"];
+}
 
 const daysBetween = (dateStr: string, refDateStr: string) =>
   Math.round((new Date(refDateStr).getTime() - new Date(dateStr).getTime()) / 86400000);
 
 Deno.serve(async (req: Request) => {
+  const corsHeaders = getCorsHeaders(req);
   if (req.method === "OPTIONS") {
     return new Response("ok", { headers: corsHeaders });
+  }
+
+  const authHeader = req.headers.get("authorization") || "";
+  if (!/^Bearer\s+\S{10,}$/i.test(authHeader)) {
+    return new Response(JSON.stringify({ error: "Missing or invalid authorization token" }), {
+      status: 401,
+      headers: { ...corsHeaders, "Content-Type": "application/json" },
+    });
   }
 
   try {
@@ -54,10 +88,11 @@ Deno.serve(async (req: Request) => {
         titleBuckets[normTitle] = titleBuckets[normTitle] || [];
         titleBuckets[normTitle].push(r.id);
       }
-      for (const [targetId, kind] of r.links || []) {
+      for (const rawLink of r.links || []) {
+        const [targetId, kind] = parseLink(rawLink);
         if (kind === "hard") {
           const target = itemMap.get(targetId) as { id: number; title: string; status: string } | undefined;
-          if (!target || target.status === "Archived") {
+          if (!target || target.status === "Archived" || target.status === "Deleted") {
             brokenDependencies.push({
               sourceId: r.id,
               sourceTitle: r.title,
@@ -82,7 +117,7 @@ Deno.serve(async (req: Request) => {
     return new Response(
       JSON.stringify({
         scannedAt: new Date().toISOString(),
-        totalActive: items.filter((r: { status: string }) => r.status !== "Archived").length,
+        totalActive: items.filter((r: { status: string }) => r.status !== "Archived" && r.status !== "Deleted").length,
         staleItems,
         missingSummaryItems,
         brokenDependencies,
@@ -96,7 +131,8 @@ Deno.serve(async (req: Request) => {
       { headers: { ...corsHeaders, "Content-Type": "application/json" } }
     );
   } catch (err) {
-    return new Response(JSON.stringify({ error: String(err) }), {
+    console.error("[governance-cron] error:", err);
+    return new Response(JSON.stringify({ error: "Request processing failed" }), {
       status: 400,
       headers: { ...corsHeaders, "Content-Type": "application/json" },
     });

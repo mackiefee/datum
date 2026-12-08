@@ -1,10 +1,19 @@
 import { ls } from '../utils/storage.js';
+import { escapeXml } from '../utils/sanitizeCore.js';
 import { DEFAULT_ACCESS_POLICY, toPublicLoginPolicy } from './accessPolicy.js';
 
 const SESSION_KEY = 'kb2-auth-session';
 const LOCAL_SIGNOUT_KEY = 'kb2-local-signed-out';
-const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://knxyslvecmjhvlgapoyl.supabase.co';
-const SUPABASE_ANON = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || 'sb_publishable_XQFm2PK27ZDiEMOz3BQe7A_7KuqHNnt';
+const PKCE_VERIFIER_KEY = 'datum_pkce_verifier';
+const OAUTH_RETURN_TO_KEY = 'datum-oauth-return-to-v1';
+const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
+const SUPABASE_ANON = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '';
+const IS_DEV_AUTH =
+  typeof process !== 'undefined' &&
+  process.env?.NODE_ENV === 'development' &&
+  process.env?.NEXT_PUBLIC_DEV_AUTH === 'true';
+
+let inMemorySupaToken = '';
 
 const SENSITIVE_STORAGE_KEYS = [
   'kb2-res',
@@ -21,6 +30,12 @@ const SENSITIVE_STORAGE_KEYS = [
   'kb2-req',
   'kb2-hist',
   'kb2-chk',
+  'kb2-img',
+  'kb2-pins',
+  'kb2-fav',
+  'kb2-seen',
+  'kb2-news-meta-v1',
+  'kb2-deleted-news-seeds',
   'datum-naming-custom-schemas-v1',
   'kb2-uid',
 ];
@@ -30,23 +45,29 @@ const SENSITIVE_STORAGE_PREFIXES = [
   'kb2-privres:',
   'kb2-brain-state:',
   'kb2-chats',
+  'datum_chats_v1',
+  'datum_active_chat_v1',
+  'datum_mob_chats_v1',
 ];
 
 export const hasSupabaseAuth = Boolean(SUPABASE_URL && SUPABASE_ANON);
 export const defaultAllowedDomains = [...DEFAULT_ACCESS_POLICY.allowedDomains];
 
 export function makeGooglePhotoFallback(name = 'User', color = '#0a84ff') {
-  const init = String(name || 'U')
-    .trim()
-    .split(/\s+/)
-    .map((w) => w[0])
-    .join('')
-    .slice(0, 2)
-    .toUpperCase();
+  const init = escapeXml(
+    String(name || 'U')
+      .trim()
+      .split(/\s+/)
+      .map((w) => w[0])
+      .join('')
+      .slice(0, 2)
+      .toUpperCase() || 'U'
+  );
+  const safeColor = /^#[0-9a-f]{3,8}$/i.test(String(color || '').trim()) ? String(color).trim() : '#0a84ff';
   return (
     'data:image/svg+xml,' +
     encodeURIComponent(
-      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 80"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${color}"/><stop offset="1" stop-color="#5e5ce6"/></linearGradient></defs><rect width="80" height="80" rx="40" fill="url(#g)"/><text x="40" y="49" text-anchor="middle" fill="#fff" font-family="-apple-system,Inter,sans-serif" font-weight="700" font-size="26">${init}</text></svg>`
+      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 80"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${safeColor}"/><stop offset="1" stop-color="#5e5ce6"/></linearGradient></defs><rect width="80" height="80" rx="40" fill="url(#g)"/><text x="40" y="49" text-anchor="middle" fill="#fff" font-family="-apple-system,Inter,sans-serif" font-weight="700" font-size="26">${init}</text></svg>`
     )
   );
 }
@@ -72,42 +93,42 @@ export function purgeSensitiveLocalCache() {
         window.localStorage.removeItem(k);
       }
     });
-  } catch (e) {}
+  } catch {}
 }
 
 export function loadStoredSession() {
   const s = ls.get(SESSION_KEY);
-  if (s && s.token && s.claims) {
+  if (s && s.claims) {
     if (s.token === 'local-fallback-token') {
       ls.set(SESSION_KEY, null);
       return null;
     }
     if (s.claims.exp && Date.now() > s.claims.exp) {
       ls.set(SESSION_KEY, null);
-    } else {
-      return s;
+    } else if (s.authenticated || s.token) {
+      return { claims: s.claims, authenticated: true };
     }
   }
-  if (isLocalhostEnv()) {
+  if (IS_DEV_AUTH && isLocalhostEnv()) {
     let signedOut = false;
     try {
       signedOut = sessionStorage.getItem(LOCAL_SIGNOUT_KEY) === '1';
-    } catch (e) {}
+    } catch {}
     if (signedOut) return null;
 
     const claims = {
       sub: 'local-dev-superadmin',
-      email: 'maf@planit-inc.com',
-      name: 'Maksym Fedorenko',
-      avatar: makeGooglePhotoFallback('Maksym Fedorenko', '#0a84ff'),
-      hd: 'planit-inc.com',
+      email: 'dev@localhost.local',
+      name: 'Local Developer',
+      avatar: makeGooglePhotoFallback('Local Developer', '#0a84ff'),
+      hd: 'localhost.local',
       provider: 'google',
       emailVerified: true,
       role: 'SuperAdmin',
       iat: Date.now(),
       exp: Date.now() + 1000 * 60 * 60 * 24 * 7,
     };
-    const devSession = { token: 'local-dev-session', claims };
+    const devSession = { authenticated: true, claims };
     saveStoredSession(devSession);
     return devSession;
   }
@@ -118,24 +139,72 @@ export function saveStoredSession(session) {
   if (session && typeof window !== 'undefined') {
     try {
       sessionStorage.removeItem(LOCAL_SIGNOUT_KEY);
-    } catch (e) {}
+    } catch {}
   }
-  ls.set(SESSION_KEY, session);
+  if (!session) {
+    ls.set(SESSION_KEY, null);
+    return;
+  }
+  // Never store raw JWT or supaToken in localStorage (auth relies on HttpOnly datum_session cookie)
+  ls.set(SESSION_KEY, { claims: session.claims, authenticated: true });
 }
 
 export function clearStoredSession() {
+  inMemorySupaToken = '';
   ls.set(SESSION_KEY, null);
 }
 
-export function startSupabaseGoogleOAuth() {
+function toBase64UrlClient(bytes) {
+  let bin = '';
+  const arr = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  for (let i = 0; i < arr.length; i++) bin += String.fromCharCode(arr[i]);
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+export function consumePostAuthReturnUrl() {
+  if (typeof window === 'undefined') return '';
+  try {
+    const raw = sessionStorage.getItem(OAUTH_RETURN_TO_KEY) || '';
+    sessionStorage.removeItem(OAUTH_RETURN_TO_KEY);
+    if (raw && raw.startsWith('/') && !raw.startsWith('//')) return raw;
+  } catch {}
+  return '';
+}
+
+export async function startSupabaseGoogleOAuth() {
   if (!hasSupabaseAuth || typeof window === 'undefined') {
     return { redirected: false, reason: 'not_configured' };
   }
   try {
     sessionStorage.removeItem(LOCAL_SIGNOUT_KEY);
-  } catch (e) {}
+    const keepParams = new URLSearchParams(window.location.search || '');
+    ['code', 'error', 'error_description', 'error_code'].forEach((k) => keepParams.delete(k));
+    const keepQs = keepParams.toString();
+    const rawHash = window.location.hash || '';
+    const keepHash = /access_token=|error=/.test(rawHash) ? '' : rawHash;
+    if (keepQs || keepHash || window.location.pathname !== '/') {
+      sessionStorage.setItem(OAUTH_RETURN_TO_KEY, window.location.pathname + (keepQs ? '?' + keepQs : '') + keepHash);
+    } else {
+      sessionStorage.removeItem(OAUTH_RETURN_TO_KEY);
+    }
+  } catch {}
+
+  const verifierBytes = new Uint8Array(32);
+  crypto.getRandomValues(verifierBytes);
+  const verifier = toBase64UrlClient(verifierBytes);
+  try {
+    sessionStorage.setItem(PKCE_VERIFIER_KEY, verifier);
+  } catch {}
+
+  let challengeParam = '';
+  if (crypto?.subtle?.digest) {
+    const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier));
+    const challenge = toBase64UrlClient(new Uint8Array(hash));
+    challengeParam = `&code_challenge=${encodeURIComponent(challenge)}&code_challenge_method=s256`;
+  }
+
   const redirectTo = encodeURIComponent(window.location.origin + window.location.pathname);
-  const url = `${SUPABASE_URL}/auth/v1/authorize?provider=google&redirect_to=${redirectTo}&access_type=offline&prompt=select_account`;
+  const url = `${SUPABASE_URL}/auth/v1/authorize?provider=google&redirect_to=${redirectTo}${challengeParam}&access_type=offline&prompt=select_account`;
   window.location.assign(url);
   return { redirected: true };
 }
@@ -144,16 +213,17 @@ export async function fetchPublicLoginPolicy() {
   try {
     const res = await fetch('/api/edge/auth?action=login_policy', {
       method: 'GET',
+      credentials: 'same-origin',
       cache: 'no-store',
     });
     const out = await res.json().catch(() => null);
     if (res.ok && out && out.policy) {
       return out.policy;
     }
-  } catch (e) {}
+  } catch {}
   return {
     ...toPublicLoginPolicy(DEFAULT_ACCESS_POLICY),
-    isLocalDev: isLocalhostEnv(),
+    isLocalDev: IS_DEV_AUTH && isLocalhostEnv(),
   };
 }
 
@@ -225,12 +295,16 @@ export async function consumeSupabaseOAuthHash() {
     hashParams.get('error') ||
     searchParams.get('error') ||
     '';
+  const authCode = searchParams.get('code');
   const accessToken = hashParams.get('access_token');
-  if (!oauthErr && !accessToken) return null;
+  if (!oauthErr && !authCode && !accessToken) return null;
 
   inflightOAuthPromise = (async () => {
     if (oauthErr) {
-      window.history.replaceState(null, '', window.location.pathname);
+      ['error', 'error_description', 'error_code', 'code'].forEach((k) => searchParams.delete(k));
+      const cleanQs = searchParams.toString();
+      const safeHash = /access_token=|error=/.test(window.location.hash || '') ? '' : window.location.hash || '';
+      window.history.replaceState(null, '', window.location.pathname + (cleanQs ? '?' + cleanQs : '') + safeHash);
       clearStoredSession();
       purgeSensitiveLocalCache();
       const decoded = decodeURIComponent(oauthErr.replace(/\+/g, ' '));
@@ -244,20 +318,78 @@ export async function consumeSupabaseOAuthHash() {
       };
     }
 
+    if (authCode) {
+      let verifier = '';
+      try {
+        verifier = sessionStorage.getItem(PKCE_VERIFIER_KEY) || '';
+        sessionStorage.removeItem(PKCE_VERIFIER_KEY);
+      } catch {}
+      searchParams.delete('code');
+      const remainingSearch = searchParams.toString();
+      window.history.replaceState(
+        null,
+        '',
+        window.location.pathname + (remainingSearch ? '?' + remainingSearch : '') + (window.location.hash || '')
+      );
+      try {
+        const res = await fetch('/api/edge/auth', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'same-origin',
+          cache: 'no-store',
+          body: JSON.stringify({ action: 'exchange_supabase_code', code: authCode, codeVerifier: verifier }),
+        });
+        const out = await res.json().catch(() => ({}));
+        if (res.ok && out.ok && out.claims) {
+          const returnTo = consumePostAuthReturnUrl();
+          if (returnTo && !window.location.search) {
+            window.history.replaceState(null, '', returnTo);
+          }
+          const session = { authenticated: true, claims: out.claims };
+          saveStoredSession(session);
+          return { ok: true, session, aiMode: out.aiMode || 'standard', policy: out.policy || null };
+        }
+        clearStoredSession();
+        purgeSensitiveLocalCache();
+        const formatted = formatLoginError(out?.error || 'Sign-in rejected by workspace whitelist policy.', out?.code);
+        return {
+          ok: false,
+          accessDenied: true,
+          code: out?.code || 'OAUTH_DENIED',
+          error: formatted.message,
+          errorTitle: formatted.title,
+        };
+      } catch {
+        clearStoredSession();
+        purgeSensitiveLocalCache();
+        return {
+          ok: false,
+          accessDenied: true,
+          error: 'Unable to exchange Google OAuth authorization code with workspace server.',
+        };
+      }
+    }
+
     window.history.replaceState(null, '', window.location.pathname + window.location.search);
 
     try {
       const res = await fetch('/api/edge/auth', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
         cache: 'no-store',
         body: JSON.stringify({ action: 'verify_supabase_token', token: accessToken }),
       });
       const out = await res.json().catch(() => ({}));
-      if (res.ok && out.ok && out.token) {
-        const session = { token: out.token, claims: out.claims, supaToken: accessToken };
+      if (res.ok && out.ok && out.claims) {
+        const returnTo = consumePostAuthReturnUrl();
+        if (returnTo && !window.location.search) {
+          window.history.replaceState(null, '', returnTo);
+        }
+        inMemorySupaToken = accessToken || '';
+        const session = { authenticated: true, claims: out.claims };
         saveStoredSession(session);
-        return { ok: true, session, policy: out.policy || null };
+        return { ok: true, session, aiMode: out.aiMode || 'standard', policy: out.policy || null };
       }
       clearStoredSession();
       purgeSensitiveLocalCache();
@@ -269,7 +401,7 @@ export async function consumeSupabaseOAuthHash() {
         error: formatted.message,
         errorTitle: formatted.title,
       };
-    } catch (e) {
+    } catch {
       clearStoredSession();
       purgeSensitiveLocalCache();
       return {
@@ -288,6 +420,7 @@ export async function issueVerifiedSession(profile, { idToken } = {}) {
     const res = await fetch('/api/edge/auth', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
       cache: 'no-store',
       body: JSON.stringify({
         action: 'issue',
@@ -296,7 +429,7 @@ export async function issueVerifiedSession(profile, { idToken } = {}) {
       }),
     });
     const out = await res.json().catch(() => ({}));
-    if (!res.ok || !out.ok || !out.token) {
+    if (!res.ok || !out.ok || !out.claims) {
       return {
         ok: false,
         accessDenied: Boolean(out?.accessDenied || res.status === 403),
@@ -304,10 +437,10 @@ export async function issueVerifiedSession(profile, { idToken } = {}) {
         error: out?.error || 'Authentication denied by server policy',
       };
     }
-    const nextSession = { token: out.token, claims: out.claims };
+    const nextSession = { authenticated: true, claims: out.claims };
     saveStoredSession(nextSession);
-    return { ok: true, session: nextSession, policy: out.policy || null };
-  } catch (e) {
+    return { ok: true, session: nextSession, aiMode: out.aiMode || 'standard', policy: out.policy || null };
+  } catch {
     return {
       ok: false,
       accessDenied: true,
@@ -318,7 +451,7 @@ export async function issueVerifiedSession(profile, { idToken } = {}) {
 
 export async function verifyStoredSessionWithServer(session) {
   if (!session || !session.claims) return { ok: false, reason: 'No active session' };
-  if (session.token === 'local-dev-session' && isLocalhostEnv()) {
+  if (IS_DEV_AUTH && isLocalhostEnv() && session.claims.sub === 'local-dev-superadmin') {
     return issueVerifiedSession({
       email: session.claims.email,
       name: session.claims.name,
@@ -327,13 +460,13 @@ export async function verifyStoredSessionWithServer(session) {
       emailVerified: true,
     });
   }
-  if (!session.token) return { ok: false, reason: 'Missing session token' };
   try {
     const res = await fetch('/api/edge/auth', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
       cache: 'no-store',
-      body: JSON.stringify({ action: 'verify', token: session.token }),
+      body: JSON.stringify({ action: 'verify' }),
     });
     const out = await res.json().catch(() => ({}));
     if (!res.ok || !out.valid) {
@@ -345,14 +478,19 @@ export async function verifyStoredSessionWithServer(session) {
       };
     }
     const updatedSession = {
-      ...session,
+      authenticated: true,
       claims: out.claims || session.claims,
     };
     saveStoredSession(updatedSession);
-    return { ok: true, session: updatedSession, policy: out.policy || null };
-  } catch (e) {
-    // Allow offline survival ONLY if token wasn't rejected by server
-    return { ok: true, session, offline: true };
+    return { ok: true, session: updatedSession, aiMode: out.aiMode || 'standard', policy: out.policy || null };
+  } catch {
+    // Fail closed when authentication server cannot verify the session
+    return {
+      ok: false,
+      offline: true,
+      accessDenied: true,
+      error: 'Unable to verify session with workspace server.',
+    };
   }
 }
 
@@ -361,19 +499,26 @@ export async function signOutAuth({ markLocalSignOut = true } = {}) {
   if (markLocalSignOut && typeof window !== 'undefined') {
     try {
       sessionStorage.setItem(LOCAL_SIGNOUT_KEY, '1');
-    } catch (e) {}
+    } catch {}
   }
-  const cur = ls.get(SESSION_KEY);
-  if (hasSupabaseAuth && cur && cur.supaToken) {
+  const supaTok = inMemorySupaToken;
+  clearStoredSession();
+  purgeSensitiveLocalCache();
+  try {
+    await fetch('/api/edge/auth', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      cache: 'no-store',
+      body: JSON.stringify({ action: 'logout' }),
+    });
+  } catch {}
+  if (hasSupabaseAuth && supaTok) {
     try {
       await fetch(`${SUPABASE_URL}/auth/v1/logout`, {
         method: 'POST',
-        headers: { apikey: SUPABASE_ANON, Authorization: `Bearer ${cur.supaToken}` },
+        headers: { apikey: SUPABASE_ANON, Authorization: `Bearer ${supaTok}` },
       });
-    } catch (e) {
-      // Ignore network logout failures
-    }
+    } catch {}
   }
-  clearStoredSession();
-  purgeSensitiveLocalCache();
 }

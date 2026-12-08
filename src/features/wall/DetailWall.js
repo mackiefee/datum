@@ -37,8 +37,9 @@ function catPathOf(id, nodes, trail = []) {
   for (const n of nodes || []) {
     const next = [...trail, n.name];
     if (n.id === id) return next;
-    if (n.c && n.c.length) {
-      const found = catPathOf(id, n.c, next);
+    const children = n.kids || n.c;
+    if (children && children.length) {
+      const found = catPathOf(id, children, next);
       if (found) return found;
     }
   }
@@ -53,8 +54,9 @@ function extractDetails(res, imgs, tree) {
     const lines = String(r.body).split(/\r?\n/);
     let curSection = '';
 
-    const catNode = r.catId ? byId(r.catId, tree) : null;
-    const catPath = (r.catId && catPathOf(r.catId, tree)?.join(' / ')) || r.disc || 'General';
+    const catId = r.node || r.catId;
+    const catNode = catId ? byId(catId, tree) : null;
+    const catPath = (catId && catPathOf(catId, tree)?.join(' / ')) || r.disc || 'General';
 
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i];

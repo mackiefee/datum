@@ -1,24 +1,17 @@
 import { createPortal } from 'react-dom';
-import { Fragment, html, useEffect, useRef, useState } from '../../lib/react.js';
+import { Fragment, html, useRef, useState } from '../../lib/react.js';
 import { ROLES, can, normRole } from '../../config/constants.js';
 import { buildFlat } from '../../data/spaces.js';
 import { Ic } from '../../components/Icon.js';
 import { Avatar } from '../../components/Badge.js';
 import { Select } from '../../components/Select.js';
-
-const ROLE_COL = {
-  SuperAdmin: '#8e5cf7',
-  Admin: '#0071e3',
-  Editor: '#30d158',
-  Member: '#8e8e93',
-  Guest: '#ff9f0a',
-};
-
-const EllipsisDots = () => html`<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-  <circle cx="5" cy="12" r="2" />
-  <circle cx="12" cy="12" r="2" />
-  <circle cx="19" cy="12" r="2" />
-</svg>`;
+import {
+  ROLE_COL,
+  EllipsisDots,
+  UserRowActionMenu,
+  InviteUserSheet,
+  ConfirmUserActionSheet,
+} from '../../components/UserDirectoryModals.js';
 
 export function TeamView({
   users = [],
@@ -48,38 +41,18 @@ export function TeamView({
   const [creatingTeam, setCreatingTeam] = useState(false);
   const [busy, setBusy] = useState(false);
 
-  const [invite, setInvite] = useState({ name: '', email: '', title: '', dept: '', role: 'Member' });
   const [newTeam, setNewTeam] = useState({ name: '', desc: '', color: '#0071e3', lead: userName });
 
   // Portaled row `⋯` action menu + Delete/Deactivate confirmation sheet
   const [rowMenu, setRowMenu] = useState(null); // { user, left, top }
   const [confirmTarget, setConfirmTarget] = useState(null); // { mode: 'delete' | 'deactivate', user }
   const [fallbackUserId, setFallbackUserId] = useState('');
-  const menuRef = useRef(null);
   const searchInpRef = useRef(null);
 
   const isAdmin = can.admin(role);
   const isSuperAdmin = can.superAdmin(role);
   const flatCats = buildFlat(tree);
   const portalRoot = typeof document !== 'undefined' ? document.body : null;
-
-  useEffect(() => {
-    if (!rowMenu) return;
-    const onDown = (e) => {
-      if (menuRef.current && menuRef.current.contains(e.target)) return;
-      if (e.target && e.target.closest && e.target.closest('.cd-more-btn')) return;
-      setRowMenu(null);
-    };
-    const onKey = (e) => {
-      if (e.key === 'Escape') setRowMenu(null);
-    };
-    window.addEventListener('pointerdown', onDown);
-    window.addEventListener('keydown', onKey);
-    return () => {
-      window.removeEventListener('pointerdown', onDown);
-      window.removeEventListener('keydown', onKey);
-    };
-  }, [rowMenu]);
 
   const activeUsers = users.filter((u) => u.status !== 'deactivated');
   const filteredUsers = activeUsers.filter((u) => {
@@ -89,19 +62,12 @@ export function TeamView({
     return `${u.name} ${u.email} ${u.title || ''} ${u.dept || ''} ${ROLES[normRole(u.role)]}`.toLowerCase().includes(q);
   });
 
-  const handleInviteSubmit = async (e) => {
-    e && e.preventDefault && e.preventDefault();
+  const handleInviteSubmit = async (form) => {
     if (!onInviteUser || busy) return;
     setBusy(true);
     try {
-      const ok = await onInviteUser({
-        ...invite,
-        dept: invite.dept || (teams[0] && teams[0].name) || 'VDC',
-      });
-      if (ok) {
-        setInviting(false);
-        setInvite({ name: '', email: '', title: '', dept: '', role: 'Member' });
-      }
+      const ok = await onInviteUser(form);
+      if (ok) setInviting(false);
     } finally {
       setBusy(false);
     }
@@ -210,10 +176,7 @@ export function TeamView({
         html`<button
           type="button"
           className="btn p"
-          onClick=${() => {
-            setInvite({ name: '', email: '', title: '', dept: (teams[0] && teams[0].name) || 'VDC', role: 'Member' });
-            setInviting(true);
-          }}
+          onClick=${() => setInviting(true)}
         >
           <${Ic} n="plus" s=${14} />
           <span>Invite</span>
@@ -245,7 +208,7 @@ export function TeamView({
               ? 'Syncing…'
               : directorySyncState === 'error'
               ? 'Offline cache'
-              : 'Synced with Supabase'}
+              : 'Synced'}
           </span>
         </div>
         <div style=${{ display: 'inline-flex', alignItems: 'center', gap: 12, flex: 'none' }}>
@@ -464,142 +427,25 @@ export function TeamView({
       </table>
     </div>`}
 
-    ${portalRoot &&
-    rowMenu &&
-    createPortal(
-      html`<div
-        ref=${menuRef}
-        className="asel-menu"
-        style=${{ left: `${rowMenu.left}px`, top: `${rowMenu.top}px`, width: '244px' }}
-        role="menu"
-      >
-        <button
-          type="button"
-          className="asel-opt"
-          onClick=${() => {
-            const name = rowMenu.user.name;
-            setRowMenu(null);
-            onFilterByOwner && onFilterByOwner(name);
-          }}
-        >
-          <span className="asel-ck"><${Ic} n="doc" s=${13} /></span>
-          <span className="asel-tx"><span>View Authored Items</span></span>
-        </button>
+    <${UserRowActionMenu}
+      rowMenu=${rowMenu}
+      onClose=${() => setRowMenu(null)}
+      isAdmin=${isAdmin}
+      isSuperAdmin=${isSuperAdmin}
+      currentUserId=${currentUserId}
+      onFilterByOwner=${onFilterByOwner}
+      onOpenAdminUsers=${onOpenAdminUsers}
+      onOpenConfirm=${openConfirm}
+    />
 
-        ${isAdmin &&
-        onOpenAdminUsers &&
-        html`<button
-          type="button"
-          className="asel-opt"
-          onClick=${() => {
-            setRowMenu(null);
-            onOpenAdminUsers();
-          }}
-        >
-          <span className="asel-ck"><${Ic} n="sliders" s=${13} /></span>
-          <span className="asel-tx"><span>Manage Roles & Lifecycle…</span></span>
-        </button>`}
-
-        ${isAdmin &&
-        rowMenu.user.id !== currentUserId &&
-        !(normRole(rowMenu.user.role) === 'SuperAdmin' && !isSuperAdmin) &&
-        html`<${Fragment}>
-          <div className="pl-menu-div" />
-          <button
-            type="button"
-            className="asel-opt"
-            onClick=${() => openConfirm('deactivate', rowMenu.user)}
-          >
-            <span className="asel-ck"><${Ic} n="lock" s=${13} /></span>
-            <span className="asel-tx"><span>Deactivate & Handover…</span></span>
-          </button>
-          <button
-            type="button"
-            className="asel-opt ctx-dng"
-            onClick=${() => openConfirm('delete', rowMenu.user)}
-          >
-            <span className="asel-ck" style=${{ color: 'inherit' }}><${Ic} n="trash" s=${13} /></span>
-            <span className="asel-tx"><span>Delete from Database…</span></span>
-          </button>
-        </${Fragment}>`}
-      </div>`,
-      portalRoot
-    )}
-
-    ${portalRoot &&
-    inviting &&
-    createPortal(
-      html`<div
-        className="qc-ov"
-        onMouseDown=${(e) => {
-          if (e.target === e.currentTarget) setInviting(false);
-        }}
-        onKeyDown=${(e) => {
-          if (e.key === 'Escape') setInviting(false);
-        }}
-      >
-        <form className="qc-sheet" role="dialog" aria-modal="true" aria-label="Invite Member" onSubmit=${handleInviteSubmit}>
-          <div className="qc-sh">
-            <button type="button" className="qc-sh-cancel" onClick=${() => setInviting(false)}>Cancel</button>
-            <b>Invite Member</b>
-            <button type="submit" className="btn sm p qc-sh-save" disabled=${busy || !invite.email.trim()}>
-              ${busy ? 'Saving…' : 'Invite'}
-            </button>
-          </div>
-          <div className="qc-cell">
-            <input
-              type="email"
-              placeholder="Google email (e.g. name@planit.studio)"
-              value=${invite.email}
-              onChange=${(e) => setInvite({ ...invite, email: e.target.value })}
-              required
-              autoFocus
-            />
-            <input
-              type="text"
-              placeholder="Full name"
-              value=${invite.name}
-              onChange=${(e) => setInvite({ ...invite, name: e.target.value })}
-              required
-            />
-            <input
-              type="text"
-              placeholder="Title / position (optional)"
-              value=${invite.title}
-              onChange=${(e) => setInvite({ ...invite, title: e.target.value })}
-            />
-          </div>
-          <div className="qc-cell">
-            <div className="qc-row">
-              <span>Department</span>
-              <${Select}
-                variant="field"
-                ariaLabel="Department"
-                value=${invite.dept || (teams[0] && teams[0].name) || 'VDC'}
-                minMenuWidth=${180}
-                options=${(teams.length ? teams : [{ name: 'VDC' }]).map((t) => [t.name, t.name])}
-                onChange=${(v) => setInvite({ ...invite, dept: v })}
-              />
-            </div>
-            <div className="qc-row">
-              <span>Role</span>
-              <${Select}
-                variant="field"
-                ariaLabel="Role"
-                value=${invite.role}
-                minMenuWidth=${180}
-                options=${Object.entries(ROLES)
-                  .filter(([k]) => k !== 'SuperAdmin' || isSuperAdmin)
-                  .map(([k, v]) => [k, v])}
-                onChange=${(v) => setInvite({ ...invite, role: v })}
-              />
-            </div>
-          </div>
-          <p className="pl-sheet-foot">Creates a live workspace user in Supabase ready for Google OAuth sign-in.</p>
-        </form>
-      </div>`,
-      portalRoot
-    )}
+    <${InviteUserSheet}
+      open=${inviting}
+      teams=${teams}
+      isSuperAdmin=${isSuperAdmin}
+      busy=${busy}
+      onClose=${() => setInviting(false)}
+      onSubmit=${handleInviteSubmit}
+    />
 
     ${portalRoot &&
     creatingTeam &&
@@ -669,56 +515,14 @@ export function TeamView({
       portalRoot
     )}
 
-    ${portalRoot &&
-    confirmTarget &&
-    createPortal(
-      html`<div
-        className="qc-ov"
-        onMouseDown=${(e) => {
-          if (e.target === e.currentTarget) setConfirmTarget(null);
-        }}
-        onKeyDown=${(e) => {
-          if (e.key === 'Escape') setConfirmTarget(null);
-        }}
-      >
-        <div className="qc-sheet" role="dialog" aria-modal="true">
-          <div className="qc-sh">
-            <button type="button" className="qc-sh-cancel" onClick=${() => setConfirmTarget(null)}>Cancel</button>
-            <b>${confirmTarget.mode === 'delete' ? 'Delete User' : 'Deactivate User'}</b>
-            <button
-              type="button"
-              className="btn sm p qc-sh-save"
-              style=${{ background: '#ff3b30' }}
-              disabled=${busy}
-              onClick=${runConfirmAction}
-            >
-              ${busy ? 'Working…' : confirmTarget.mode === 'delete' ? 'Delete' : 'Deactivate'}
-            </button>
-          </div>
-          <div className="cd-warn-box">
-            <b>${confirmTarget.user.name}</b> (${confirmTarget.user.email})
-            ${confirmTarget.mode === 'delete'
-              ? ' will be permanently removed from Supabase public.users & auth.users. Any owned documents or categories will be safely reassigned first.'
-              : ' will lose sign-in access immediately while keeping historical version attribution. Owned items and categories will transfer to the fallback owner.'}
-          </div>
-          <div className="qc-cell">
-            <div className="qc-row">
-              <span>Transfer ownership to</span>
-              <${Select}
-                variant="field"
-                ariaLabel="Fallback Owner"
-                value=${fallbackUserId}
-                minMenuWidth=${200}
-                options=${activeUsers
-                  .filter((u) => u.id !== confirmTarget.user.id && normRole(u.role) !== 'Guest')
-                  .map((u) => [u.id, u.name, false, null, ROLES[normRole(u.role)]])}
-                onChange=${setFallbackUserId}
-              />
-            </div>
-          </div>
-        </div>
-      </div>`,
-      portalRoot
-    )}
+    <${ConfirmUserActionSheet}
+      target=${confirmTarget}
+      activeUsers=${activeUsers}
+      fallbackUserId=${fallbackUserId}
+      setFallbackUserId=${setFallbackUserId}
+      busy=${busy}
+      onClose=${() => setConfirmTarget(null)}
+      onConfirm=${runConfirmAction}
+    />
   </div>`;
 }
